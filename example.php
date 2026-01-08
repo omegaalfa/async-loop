@@ -1,10 +1,14 @@
 <?php
 
-use Omegaalfa\Loop\Async;
+
 use Omegaalfa\Loop\Co;
-use Omegaalfa\Loop\Loop;
+use function Async\await;
+use function Async\spawn;
+use function Async\suspend;
+
 
 require_once 'vendor/autoload.php';
+
 
 $urls = [
     'https://httpbin.org/delay/1',
@@ -36,110 +40,47 @@ function getUrl(string $url) {
     echo "URL: $url | Status: {$info['http_code']} \n";
 }
 
-echo "Início\n";
+echo "Início awaitAll\n";
 $start = microtime(true);
-Co::run(function () use ($urls) {
-
-
-    Co::waitAll([
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[0]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[1]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[2]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[3]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[4]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[5]);
-        }),
-        fn() => Co::go(function () use ($urls) {
-            return getUrl($urls[6]);
-        }),
-    ]);
-
-
-});
-
-//foreach ($urls as $url) {
-//    getUrl($url);
-//}
-
-echo "Todas concluídas\n";
-$end = microtime(true);
-echo "Total (Omega): " . round($end - $start, 3) . "s\n";
-
-
-$startr    = microtime(true);
 $memStart = memory_get_usage(true);
-$loop = new \Omegaalfa\Loop\Loop(true);
-
+$coroutines = [];
 foreach ($urls as $url) {
-    $promises[] = $loop->defer(function() use ($url) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 10,
-            CURLOPT_USERAGENT      => 'BenchmarkScript/1.0'
-        ]);
-
-        $response = curl_exec($ch);
-        if (curl_errno($ch)) {
-            new RuntimeException('CURL error: ' . curl_error($ch));
-            curl_close($ch);
-            return;
-        }
-
-        $info = curl_getinfo($ch);
-        curl_close($ch);
-        echo "URL: $url | Status: {$info['http_code']} \n";
+    $coroutines[] = spawn(function() use ($url) {
+        return getUrl($url); // Operação demorada
     });
 }
 
-$loop->defer(function () {
-    echo "PID: " . getmypid() . " executando tarefa 1\n";
-    sleep(1);
-});
-
-$loop->defer(function () {
-    echo "PID: " . getmypid() . " executando tarefa 2\n";
-    sleep(2);
-});
+\Async\awaitAll($coroutines);
 
 
-$loop->addTimer(1, function () {
-    echo "[Timer] Executado após 1s\n";
-});
 
-$loop->setTimeout( function () {
-    echo "[setTimeout] Executado após 2s\n";
-},2);
+$end     = microtime(true);
+$memEnd  = memory_get_usage(true);
+$peakMem = memory_get_peak_usage(true);
+echo "\n⏱️ Tempo total Promises: " . round($end - $start, 3) . " s\n";
+echo "📦 Memória usada: " . round(($memEnd - $memStart) / 1024, 2) . " KB\n";
 
-$loop->repeat(0.5, function () {
-    static $count = 0;
-    echo "[Repeat] Executando #$count\n";
-    $count++;
-    if ($count >= 3) {
-        echo "[Repeat] Finalizado\n";
+
+
+echo "Início await\n";
+$startr    = microtime(true);
+$memStart = memory_get_usage(true);
+
+$coro = spawn(function() use ($urls){
+    foreach ($urls as $url) {
+        getUrl($url);
     }
-}, 3);
+});
 
-$loop->run();
-//
-//$end     = microtime(true);
-//$memEnd  = memory_get_usage(true);
-//$peakMem = memory_get_peak_usage(true);
-//echo "\n⏱️ Tempo total Promises: " . round($end - $startr, 3) . " s\n";
-//echo "📦 Memória usada: " . round(($memEnd - $memStart) / 1024, 2) . " KB\n";
-//
+await($coro); // "Olá, Mundo!"
 
+$end     = microtime(true);
+$memEnd  = memory_get_usage(true);
+$peakMem = memory_get_peak_usage(true);
+echo "\n⏱️ Tempo total Promises: " . round($end - $startr, 3) . " s\n";
+echo "📦 Memória usada: " . round(($memEnd - $memStart) / 1024, 2) . " KB\n";
+
+exit();
 
 function heavyCalculation(): void
 {
