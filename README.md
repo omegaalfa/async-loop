@@ -580,3 +580,138 @@ MIT License - veja [LICENSE](LICENSE)
 Feito com ❤️ por [OmegaAlfa](https://github.com/omegaalfa)
 
 ⭐ Se este projeto foi útil, considere dar uma estrela!
+
+---
+
+## ✨ AwaitAll - Aguardar Múltiplas Corrotinas
+
+### Função: `awaitAll(array $awaitables, ?Completable $cancellation = null): array`
+
+Aguarda múltiplas `Completable` em paralelo e retorna um array com os resultados **mantendo a ordem original**.
+
+**Características:**
+- ✅ Aguarda todas as corrotinas simultaneamente
+- ✅ Preserva a ordem dos resultados
+- ✅ Suporta timeout via cancelamento
+- ✅ Propaga exceções de qualquer corrotina
+- ✅ Funciona tanto dentro quanto fora de corrotinas
+
+### Exemplos
+
+#### Básico - Múltiplas Corrotinas
+
+```php
+<?php
+use function Async\spawn;
+use function Async\awaitAll;
+
+$coroutines = [
+    spawn(function() { return "Resultado 1"; }),
+    spawn(function() { return "Resultado 2"; }),
+    spawn(function() { return "Resultado 3"; }),
+];
+
+$results = awaitAll($coroutines);
+// $results = ["Resultado 1", "Resultado 2", "Resultado 3"]
+```
+
+#### Preserva Ordem
+
+```php
+$tasks = [
+    spawn(fn() => 100 * 2),
+    spawn(fn() => 200 * 2),
+    spawn(fn() => 300 * 2),
+];
+
+$results = awaitAll($tasks);
+// Ordem garantida: [200, 400, 600]
+```
+
+#### Com Timeout
+
+```php
+$timeout = spawn(function() {
+    suspend();
+    suspend();
+});
+
+try {
+    $results = awaitAll($tasks, $timeout);
+} catch (AwaitCancelledException $e) {
+    echo "Timeout: " . $e->getMessage();
+}
+```
+
+#### Array Vazio
+
+```php
+$results = awaitAll([]);
+// $results = []
+```
+
+### Comparação: await vs awaitAll
+
+| Cenário | await | awaitAll |
+|---------|-------|----------|
+| **Uma corrotina** | ✅ | ✅ |
+| **Múltiplas sequencial** | Funciona mas lento | ✅ Paralelo |
+| **Múltiplas paralelo** | Complexo | ✅ Simples |
+| **Preserva ordem** | N/A | ✅ Sempre |
+| **Suporta timeout** | ✅ | ✅ |
+
+### Exemplos Práticos
+
+#### Buscar Dados de Múltiplas APIs
+
+```php
+<?php
+use function Async\spawn;
+use function Async\awaitAll;
+
+function fetchUrl(string $url) {
+    $ch = curl_init($url);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    return curl_exec($ch);
+}
+
+$urls = [
+    'https://api.github.com/users/torvalds',
+    'https://api.github.com/users/gvanrossum',
+    'https://api.github.com/users/guido',
+];
+
+$results = awaitAll(
+    array_map(fn($url) => spawn(fetchUrl(...), $url), $urls)
+);
+
+foreach ($results as $i => $data) {
+    echo "API {$i}: " . json_decode($data)->name . "\n";
+}
+```
+
+#### Processamento de Lote
+
+```php
+<?php
+use function Async\spawn;
+use function Async\awaitAll;
+
+function processItem(int $id): string {
+    // Simulação de operação lenta
+    for ($i = 0; $i < 3; $i++) {
+        suspend();
+    }
+    return "Item $id processado";
+}
+
+$ids = range(1, 10);
+$tasks = array_map(fn($id) => spawn(processItem(...), $id), $ids);
+
+$results = awaitAll($tasks);
+// Todos os 10 itens processados em paralelo
+echo "Processados: " . count($results) . " itens\n";
+```
+
+---
+
