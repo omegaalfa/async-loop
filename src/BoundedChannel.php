@@ -137,6 +137,37 @@ final class BoundedChannel
         return count($this->receivers);
     }
 
+    /**
+     * Return O(1) scalar diagnostics without exposing message or waiter storage.
+     *
+     * @return array{
+     *   capacity: int,
+     *   messages_buffered: int,
+     *   messages_reserved: int,
+     *   capacity_occupied: int,
+     *   capacity_available: int,
+     *   waiting_senders: int,
+     *   waiting_receivers: int,
+     *   state: 'open'|'closed'
+     * }
+     */
+    public function getStats(): array
+    {
+        $buffered = $this->messages->count();
+        $occupied = $buffered + $this->reservedReceives;
+
+        return [
+            'capacity' => $this->capacity,
+            'messages_buffered' => $buffered,
+            'messages_reserved' => $this->reservedReceives,
+            'capacity_occupied' => $occupied,
+            'capacity_available' => max(0, $this->capacity - $occupied),
+            'waiting_senders' => count($this->senders),
+            'waiting_receivers' => count($this->receivers),
+            'state' => $this->closed ? 'closed' : 'open',
+        ];
+    }
+
     /** @internal Attach a suspended send/receive operation. */
     public function enqueue(ChannelWaiter $waiter): void
     {

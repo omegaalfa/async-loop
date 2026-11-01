@@ -64,6 +64,12 @@ final class Timer extends \SplHeap
         return $this->activeCount;
     }
 
+    /** Number of invalidated heap nodes awaiting extraction or compaction. */
+    public function getTombstoneCount(): int
+    {
+        return $this->tombstoneCount;
+    }
+
     public function peekNext(): ?TimerNode
     {
         while (!parent::isEmpty()) {

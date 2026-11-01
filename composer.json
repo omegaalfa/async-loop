@@ -40,6 +40,7 @@
   },
   "scripts": {
     "test": "phpunit --no-coverage",
+    "test-coverage": "@php -d xdebug.mode=coverage vendor/bin/phpunit -c phpunit.xml.dist --coverage-html=coverage --coverage-text",
     "quality:stan": "phpstan analyse --configuration=phpstan.neon",
     "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --allow-risky=yes --config=.php-cs-fixer.php",
     "quality:mutation": [

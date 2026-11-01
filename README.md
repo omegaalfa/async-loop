@@ -30,6 +30,7 @@ até que ela termine ou chegue a um ponto de suspensão.
 - [Parar e encerrar o Loop](#parar-e-encerrar-o-loop)
 - [Estados](#estados)
 - [Callbacks e fairness](#callbacks-e-fairness)
+- [Observabilidade](OBSERVABILITY.md)
 - [Streams, drivers e portabilidade](#streams-drivers-e-portabilidade)
 - [O que o Loop não faz](#o-que-o-loop-não-faz)
 - [Problemas comuns](#problemas-comuns)
@@ -184,8 +185,9 @@ em uma Task/Fiber, e iniciar um `run()` aninhado não é suportado.
 
 ### `awaitAll()`
 
-`awaitAll(Task ...$tasks): array` aguarda as tarefas e devolve seus resultados
-na mesma ordem dos argumentos:
+`awaitAll(Task ...$tasks): array` aguarda o grupo dentro de uma Task agregadora,
+mantendo uma única execução do Loop no contexto top-level. Devolve os resultados
+na mesma ordem e com as mesmas chaves dos argumentos:
 
 ```php
 $tasks = [];
@@ -199,9 +201,13 @@ foreach ([10, 20, 30] as $number) {
 $values = awaitAll(...$tasks); // [20, 40, 60]
 ```
 
-Se uma tarefa falhar, a exceção correspondente é lançada quando ela for
-aguardada. Se o programa precisar tratar todas as falhas individualmente,
-faça `try/catch` dentro de cada tarefa ou ao redor de cada `await()`.
+Se uma tarefa falhar, `awaitAll()` continua aguardando e observando as demais;
+depois propaga a primeira exceção na ordem dos argumentos. Tarefas irmãs não são
+canceladas automaticamente. Cancelar a Task que está chamando `awaitAll()` cancela
+sua espera, mas o grupo continua observando as Tasks filhas, que também não são
+canceladas. Isso evita deixar falhas posteriores sem observação. O grupo usa uma
+Task/Fiber agregadora adicional. Se o programa precisar tratar todas as falhas
+individualmente, faça `try/catch` dentro de cada tarefa.
 
 ### Inspecionar uma Task
 
@@ -793,6 +799,7 @@ Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máxi
 | `stop(): void` | interrompe a execução atual, preservando o Loop |
 | `shutdown(): void` | inicia encerramento terminal cooperativo |
 | `getState(): string` | retorna o estado do Loop |
+| `getStats(): array` | snapshot escalar de tarefas, filas, timers, I/O e totais |
 
 ### `Task`
 
@@ -815,6 +822,7 @@ Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máxi
 | `close(): void` | fecha e falha aguardantes |
 | `getActiveCount(): int` | consulta operações com vaga |
 | `getWaitingCount(): int` | consulta aguardantes |
+| `getStats(): array` | snapshot de capacidade, atividade e aguardantes |
 | `isClosed(): bool` | informa se foi fechado |
 | `capacity: int` | capacidade configurada, somente leitura |
 
@@ -830,6 +838,7 @@ Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máxi
 | `getPeakQueueDepth(): int` | consulta a maior profundidade do buffer observada |
 | `getWaitingSenders(): int` | consulta produtores bloqueados |
 | `getWaitingReceivers(): int` | consulta consumidores bloqueados |
+| `getStats(): array` | snapshot de capacidade, mensagens e aguardantes |
 | `isClosed(): bool` | informa se o canal foi fechado |
 | `capacity: int` | capacidade configurada, somente leitura |
 
@@ -856,3 +865,4 @@ desempenho.
 - [Fairness do escalonador](SCHEDULING.md)
 - [Semáforo e backpressure](SEMAPHORE.md)
 - [Canal limitado e backpressure real](BOUNDED_CHANNEL.md)
+- [Observabilidade e estatísticas](OBSERVABILITY.md)

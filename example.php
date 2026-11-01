@@ -7,8 +7,22 @@ require __DIR__ . '/vendor/autoload.php';
 use Omegaalfa\Loop\Loop;
 use function Omegaalfa\Loop\{async, awaitAll, delay, readable, writable, run};
 
-$loop = Loop::get();
-$loop->after(1.0, static function (): void {
-    echo "um segundo passou\n";
+$result = run(static function (): array {
+    $completed = [];
+
+    $first = async(static function () use (&$completed): void {
+        delay(0.05);
+        $completed[] = 'primeira';
+    });
+
+    $second = async(static function () use (&$completed): void {
+        delay(0.02);
+        $completed[] = 'segunda';
+    });
+
+    awaitAll($first, $second);
+
+    return $completed;
 });
-$loop->run();
+
+var_export($result);

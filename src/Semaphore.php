@@ -64,6 +64,22 @@ final class Semaphore
         return count($this->waiters);
     }
 
+    /**
+     * Return scalar diagnostics without exposing or retaining waiter objects.
+     *
+     * @return array{capacity: int, operations_active: int, permits_available: int, waiters: int, state: 'open'|'closed'}
+     */
+    public function getStats(): array
+    {
+        return [
+            'capacity' => $this->capacity,
+            'operations_active' => $this->active,
+            'permits_available' => $this->closed ? 0 : max(0, $this->capacity - $this->active),
+            'waiters' => count($this->waiters),
+            'state' => $this->closed ? 'closed' : 'open',
+        ];
+    }
+
     /** @internal Called by Loop when a Task suspends waiting for capacity. */
     public function enqueue(WaitHandle $handle): void
     {

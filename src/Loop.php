@@ -41,6 +41,12 @@ final class Loop
     private string $state = self::ACTIVE;
     /** @var SplObjectStorage<Task, null> */
     private SplObjectStorage $tasks;
+    /** @var array{queued: int, running: int, suspended: int}|array{} */
+    private array $taskStateCounts = [];
+    private int $completedTasks = 0;
+    private int $cancelledTasks = 0;
+    private int $failedTasks = 0;
+    private int $cycles = 0;
     /** @var WeakMap<Fiber<null, mixed, void, mixed>, Task> */
     private WeakMap $fiberTasks;
     /** @var WeakMap<Fiber<null, mixed, void, mixed>, WaitHandle> */
@@ -82,7 +88,39 @@ final class Loop
     {
         $this->assertActive('create tasks');
         $this->tasks->offsetSet($task, null);
+        if (Task::isStatsTrackingEnabled()) {
+            $this->initializeTaskStateCounts();
+            $this->taskStateCounts[Task::QUEUED]++;
+        }
         $this->fiberTasks[$fiber] = $task;
+    }
+
+    /** @internal Keep task-state metrics incremental and independent of task retention. */
+    public function taskStateChanged(string $from, string $to): void
+    {
+        if ($from === $to) {
+            return;
+        }
+
+        if (Task::isStatsTrackingEnabled()) {
+            if (isset($this->taskStateCounts[$from])) {
+                if ($this->taskStateCounts[$from] < 1) {
+                    throw new LogicException("Task state counter underflow for {$from}.");
+                }
+                $this->taskStateCounts[$from]--;
+            }
+            if (isset($this->taskStateCounts[$to])) {
+                $this->taskStateCounts[$to]++;
+            }
+        }
+
+        if ($to === Task::COMPLETED) {
+            $this->completedTasks++;
+        } elseif ($to === Task::CANCELLED) {
+            $this->cancelledTasks++;
+        } elseif ($to === Task::FAILED) {
+            $this->failedTasks++;
+        }
     }
 
     /** @internal */
@@ -197,7 +235,7 @@ final class Loop
     }
 
     /** @internal Suspend the current task on a bounded channel operation. */
-    public function suspendOnChannel(BoundedChannel $channel, string $operation, mixed $value = null): mixed
+    public function suspendOnChannel(BoundedChannel $channel, string $operation, mixed &$value = null): mixed
     {
         $fiber = $this->currentFiber();
         $owner = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by an active task.');
@@ -216,6 +254,10 @@ final class Loop
             $this->removeWaitHandle($handle);
             throw $error;
         }
+
+        // The waiter owns the channel-side copy of an unaccepted send value.
+        // Clear this helper's alias so cancellation can release that copy.
+        $value = null;
 
         Fiber::suspend();
         if ($operation === 'send') {
@@ -423,6 +465,65 @@ final class Loop
         return $this->state;
     }
 
+    /**
+     * Return an O(1) snapshot of Loop counters and current queue/watch sizes.
+     * The returned arrays contain scalar values only and do not expose internals.
+     *
+     * @return array{
+     *   state: string,
+     *   tasks: array{active: int, by_state: array{queued: int, running: int, suspended: int}},
+     *   callbacks_ready: int,
+     *   timers: array{active: int, invalidated: int},
+     *   io: array{read_watches: int, write_watches: int, pending_events: int},
+     *   cycles: int,
+     *   tasks_completed_total: int,
+     *   tasks_cancelled_total: int,
+     *   tasks_failed_total: int
+     * }
+     */
+    public function getStats(): array
+    {
+        if (!Task::isStatsTrackingEnabled()) {
+            $this->initializeTaskStateCounts();
+            foreach ($this->tasks as $task) {
+                $this->taskStateCounts[$task->getState()]++;
+            }
+            Task::enableStatsTracking();
+        } elseif ($this->taskStateCounts === []) {
+            $this->initializeTaskStateCounts();
+        }
+
+        return [
+            'state' => $this->state,
+            'tasks' => [
+                'active' => $this->tasks->count(),
+                'by_state' => $this->taskStateCounts,
+            ],
+            'callbacks_ready' => $this->ready->count(),
+            'timers' => [
+                'active' => $this->timers->count(),
+                'invalidated' => $this->timers->getTombstoneCount(),
+            ],
+            'io' => [
+                'read_watches' => count($this->readers),
+                'write_watches' => count($this->writers),
+                'pending_events' => max(0, count($this->pendingIoEvents) - $this->pendingIoOffset),
+            ],
+            'cycles' => $this->cycles,
+            'tasks_completed_total' => $this->completedTasks,
+            'tasks_cancelled_total' => $this->cancelledTasks,
+            'tasks_failed_total' => $this->failedTasks,
+        ];
+    }
+
+    /** @internal Initialize optional state counters only when metrics are enabled. */
+    private function initializeTaskStateCounts(): void
+    {
+        if ($this->taskStateCounts === []) {
+            $this->taskStateCounts = ['queued' => 0, 'running' => 0, 'suspended' => 0];
+        }
+    }
+
     private function beginShutdown(): void
     {
         $this->state = self::SHUTTING_DOWN;
@@ -573,6 +674,7 @@ final class Loop
      */
     private function tick(?Closure $stop): bool
     {
+        $this->cycles++;
         // Bound each work class independently so a continuously replenished
         // callback, timer, or readiness queue cannot starve the other classes.
         for ($n = 0; $n < self::CALLBACKS_PER_TICK && !$this->ready->isEmpty(); $n++) {

@@ -269,4 +269,203 @@ final class BoundedChannelTest extends TestCase
         try { $sender->await(); self::fail('Expected sender cancellation.'); } catch (TaskCancelled) {}
         try { $receiver->await(); self::fail('Expected receiver cancellation.'); } catch (TaskCancelled) {}
     }
+
+    public function testCloseKeepsMessageReservedForConsumerUntilItIsDelivered(): void
+    {
+        $channel = new BoundedChannel(1);
+        $received = null;
+        $consumer = new Task(static function () use ($channel, &$received): void {
+            $received = $channel->receive();
+        });
+        $producer = new Task(static function () use ($channel): void {
+            $channel->send('committed');
+        });
+        $closer = new Task(static function () use ($channel): void {
+            $channel->close();
+        });
+
+        Loop::get()->run();
+
+        self::assertSame('committed', $received);
+        self::assertTrue($channel->isClosed());
+        self::assertSame(0, $channel->getQueueDepth());
+        $consumer->await();
+        $producer->await();
+        $closer->await();
+        try { $channel->receive(); self::fail('Expected closed and drained channel.'); }
+        catch (ChannelClosedException) {}
+    }
+
+    public function testCloseAndCancellationAfterReservationRestoreCommittedMessage(): void
+    {
+        $channel = new BoundedChannel(1);
+        $first = new Task(static fn() => $channel->receive());
+        $second = new Task(static function () use ($channel): string {
+            try { $channel->receive(); }
+            catch (ChannelClosedException) { return 'closed'; }
+            return 'unexpected';
+        });
+        $producer = new Task(static function () use ($channel): void {
+            $channel->send('preserved');
+        });
+        $closer = new Task(static function () use ($channel, $first): void {
+            $channel->close();
+            $first->cancel();
+        });
+
+        Loop::get()->run();
+
+        self::assertSame(Task::CANCELLED, $first->getState());
+        self::assertSame(Task::COMPLETED, $second->getState());
+        self::assertSame('preserved', $channel->receive());
+        self::assertSame(0, $channel->getQueueDepth());
+        self::assertSame(0, $channel->getWaitingReceivers());
+        $producer->await();
+        $closer->await();
+        try { $first->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
+        self::assertSame('closed', $second->await());
+    }
+
+    public function testCloseAndCancellationOfQueuedSenderDoNotDeliverStaleWake(): void
+    {
+        $channel = new BoundedChannel(1);
+        $channel->send('buffered');
+        $sender = new Task(static function () use ($channel): void {
+            $channel->send('must not be accepted');
+        });
+        $closer = new Task(static function () use ($channel, $sender): void {
+            $channel->close();
+            $sender->cancel();
+        });
+
+        Loop::get()->run();
+
+        self::assertSame(Task::CANCELLED, $sender->getState());
+        self::assertSame(0, $channel->getWaitingSenders());
+        self::assertSame('buffered', $channel->receive());
+        self::assertSame(0, $channel->getQueueDepth());
+        $closer->await();
+        try { $sender->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
+    }
+
+    public function testShutdownRestoresAReservedAcceptedMessage(): void
+    {
+        $channel = new BoundedChannel(1);
+        $consumer = new Task(static fn() => $channel->receive());
+        $producer = new Task(static function () use ($channel): void {
+            $channel->send('accepted');
+        });
+        Loop::get()->defer(static fn() => Loop::get()->shutdown());
+
+        Loop::get()->run();
+
+        self::assertSame(Task::CANCELLED, $consumer->getState());
+        self::assertSame(Task::COMPLETED, $producer->getState());
+        self::assertSame(0, $channel->getWaitingSenders());
+        self::assertSame(0, $channel->getWaitingReceivers());
+        self::assertSame('accepted', $channel->receive());
+        try { $consumer->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
+        $producer->await();
+    }
+
+    public function testCancelledSenderClearsUnacceptedPayloadFromWaiter(): void
+    {
+        $channel = new BoundedChannel(1);
+        $channel->send('fills capacity');
+        $sender = new Task(static function () use ($channel): void {
+            $channel->send(new \stdClass());
+        });
+
+        Loop::get()->run(static fn(): bool => $channel->getWaitingSenders() === 1);
+        $senderMap = (new ReflectionProperty(BoundedChannel::class, 'senders'))->getValue($channel);
+        $waiter = array_values($senderMap)[0];
+        $sender->cancel();
+        Loop::get()->run();
+        unset($sender);
+        gc_collect_cycles();
+
+        self::assertNull($waiter->value);
+        self::assertSame('cancelled', $waiter->state);
+        self::assertNull($waiter->handle);
+        self::assertSame(1, $channel->getQueueDepth());
+        self::assertSame(0, $channel->getWaitingSenders());
+    }
+
+    public function testDeliveredMessageIsReleasedAfterConsumerDropsIt(): void
+    {
+        $channel = new BoundedChannel(1);
+        $payload = new \stdClass();
+        $payloadReference = \WeakReference::create($payload);
+        $channel->send($payload);
+        unset($payload);
+
+        $received = $channel->receive();
+        self::assertNotNull($payloadReference->get());
+        unset($received);
+        gc_collect_cycles();
+
+        self::assertNull($payloadReference->get());
+        self::assertSame(0, $channel->getQueueDepth());
+    }
+
+    public function testCancelledReservedReceiveKeepsValueUntilDrainThenReleasesIt(): void
+    {
+        $channel = new BoundedChannel(1);
+        $consumer = new Task(static fn() => $channel->receive());
+        Loop::get()->run(static fn(): bool => $channel->getWaitingReceivers() === 1);
+
+        $payload = new \stdClass();
+        $payloadReference = \WeakReference::create($payload);
+        $channel->send($payload);
+        $consumer->cancel();
+        Loop::get()->run();
+        unset($payload, $consumer);
+        gc_collect_cycles();
+
+        self::assertNotNull($payloadReference->get());
+        $drained = $channel->receive();
+        unset($drained);
+        gc_collect_cycles();
+        self::assertNull($payloadReference->get());
+        self::assertSame(0, $channel->getQueueDepth());
+    }
+
+    public function testOneHundredThousandMessagesWithCapacityOneHaveNoLossOrDuplicates(): void
+    {
+        $messageCount = 100_000;
+        $consumerCount = 4;
+        $perConsumer = intdiv($messageCount, $consumerCount);
+        $channel = new BoundedChannel(1);
+        $seen = [];
+        $consumers = [];
+
+        for ($consumer = 0; $consumer < $consumerCount; $consumer++) {
+            $consumers[] = new Task(static function () use ($channel, &$seen, $perConsumer): void {
+                for ($i = 0; $i < $perConsumer; $i++) {
+                    $value = $channel->receive();
+                    if (isset($seen[$value])) {
+                        throw new \LogicException('Duplicate channel delivery.');
+                    }
+                    $seen[$value] = true;
+                }
+            });
+        }
+
+        $producer = new Task(static function () use ($channel, $messageCount): void {
+            for ($i = 0; $i < $messageCount; $i++) {
+                $channel->send($i);
+            }
+            $channel->close();
+        });
+
+        Loop::get()->run();
+
+        self::assertCount($messageCount, $seen);
+        self::assertSame(($messageCount * ($messageCount - 1)) / 2, array_sum(array_keys($seen)));
+        self::assertLessThanOrEqual(1, $channel->getPeakQueueDepth());
+        self::assertSame(0, $channel->getWaitingSenders());
+        self::assertSame(0, $channel->getWaitingReceivers());
+        $producer->await();
+        foreach ($consumers as $consumer) $consumer->await();
+    }
 }

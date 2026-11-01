@@ -24,12 +24,64 @@ function await(Task $task): mixed
 
 /**
  * @param Task ...$tasks
- * @return list<mixed>
+ * @return array<array-key, mixed>
  * @throws \Throwable
  */
 function awaitAll(Task ...$tasks): array
 {
-    return array_map(static fn(Task $t) => $t->await(), $tasks);
+    if ($tasks === []) {
+        return [];
+    }
+
+    $group = null;
+    $outcome = null;
+    $awaitingGroup = true;
+    $group = async(static function () use ($tasks, &$group, &$outcome, &$awaitingGroup): void {
+        $results = [];
+        $errors = [];
+
+        try {
+            foreach ($tasks as $key => $task) {
+                try {
+                    $results[$key] = $task->await();
+                } catch (\Throwable $error) {
+                    if ($group?->isCancellationCleanup()) {
+                        throw $error;
+                    }
+
+                    $errors[$key] = $error;
+                }
+            }
+
+            $outcome = ['results' => $results, 'errors' => $errors];
+        } finally {
+            // Break the temporary reference cycle between the Fiber closure and its Task.
+            $tasks = [];
+            $results = [];
+            $errors = [];
+            $group = null;
+            if (!$awaitingGroup) {
+                $outcome = null;
+            }
+        }
+    });
+
+    try {
+        $group->await();
+    } finally {
+        $awaitingGroup = false;
+    }
+
+    $completedOutcome = $outcome;
+    $outcome = null;
+    if ($completedOutcome === null) {
+        throw new \LogicException('The awaitAll aggregate completed without a result.');
+    }
+    if ($completedOutcome['errors'] !== []) {
+        throw reset($completedOutcome['errors']);
+    }
+
+    return $completedOutcome['results'];
 }
 
 function delay(float $seconds): void

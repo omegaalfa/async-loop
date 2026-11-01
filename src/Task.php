@@ -18,6 +18,7 @@ final class Task
     public const CANCELLED = 'cancelled';
 
     private static int $nextId = 1;
+    private static bool $statsTrackingEnabled = false;
     private readonly int $id;
     private string $state = self::QUEUED;
     private mixed $result = null;
@@ -32,20 +33,26 @@ final class Task
     public function __construct(callable $fn)
     {
         $this->id = self::$nextId++;
-        $this->fiber = new Fiber(function () use ($fn): void {
-            try {
-                $this->result = $fn();
-                $this->state = self::COMPLETED;
-            } catch (TaskCancelled $e) {
-                $this->error = $e;
-                $this->state = self::CANCELLED;
-            } catch (Throwable $e) {
-                $this->error = $e;
-                $this->state = self::FAILED;
+        $taskReference = \WeakReference::create($this);
+        $this->fiber = new Fiber(static function () use ($fn, $taskReference): void {
+            $task = $taskReference->get();
+            if (!$task instanceof self) {
+                return;
             }
 
-            Loop::get()->taskCompleted($this, $this->state === self::FAILED ? $this->error : null);
-            Loop::get()->completeWaiters($this);
+            try {
+                $task->result = $fn();
+                $task->setState(self::COMPLETED);
+            } catch (TaskCancelled $e) {
+                $task->error = $e;
+                $task->setState(self::CANCELLED);
+            } catch (Throwable $e) {
+                $task->error = $e;
+                $task->setState(self::FAILED);
+            }
+
+            Loop::get()->taskCompleted($task, $task->state === self::FAILED ? $task->error : null);
+            Loop::get()->completeWaiters($task);
         });
 
         Loop::get()->registerTask($this, $this->fiber);
@@ -61,7 +68,7 @@ final class Task
             throw new LogicException("Task #{$this->id} cannot start from state {$this->state}.");
         }
 
-        $this->state = self::RUNNING;
+        $this->setState(self::RUNNING);
         $this->fiber->start();
         $this->markSuspendedIfNeeded();
     }
@@ -72,7 +79,7 @@ final class Task
             throw new LogicException("Task #{$this->id} cannot resume from state {$this->state}.");
         }
 
-        $this->state = self::RUNNING;
+        $this->setState(self::RUNNING);
         $this->fiber->resume();
         $this->markSuspendedIfNeeded();
     }
@@ -80,7 +87,7 @@ final class Task
     private function markSuspendedIfNeeded(): void
     {
         if ($this->state === self::RUNNING && $this->fiber->isSuspended()) {
-            $this->state = self::SUSPENDED;
+            $this->setState(self::SUSPENDED);
         }
     }
 
@@ -113,7 +120,7 @@ final class Task
 
         $this->cancellationRequested = true;
         if ($this->state === self::QUEUED) {
-            $this->state = self::CANCELLED;
+            $this->setState(self::CANCELLED);
             $this->error = new TaskCancelled("Task #{$this->id} was cancelled before it started.");
             Loop::get()->taskCompleted($this, null);
             return true;
@@ -137,7 +144,7 @@ final class Task
         }
 
         $this->cancellationDelivered = true;
-        $this->state = self::RUNNING;
+        $this->setState(self::RUNNING);
         $this->fiber->throw(new TaskCancelled("Task #{$this->id} was cancelled."));
         $this->markSuspendedIfNeeded();
     }
@@ -148,7 +155,7 @@ final class Task
         if ($this->state !== self::SUSPENDED || !$this->fiber->isSuspended()) {
             throw new LogicException("Task #{$this->id} cannot receive an I/O error from state {$this->state}.");
         }
-        $this->state = self::RUNNING;
+        $this->setState(self::RUNNING);
         $this->fiber->throw($error);
         $this->markSuspendedIfNeeded();
     }
@@ -215,6 +222,30 @@ final class Task
     public function getError(): ?Throwable
     {
         return $this->error;
+    }
+
+    private function setState(string $state): void
+    {
+        if (self::$statsTrackingEnabled
+            || $state === self::COMPLETED
+            || $state === self::CANCELLED
+            || $state === self::FAILED
+        ) {
+            Loop::get()->taskStateChanged($this->state, $state);
+        }
+        $this->state = $state;
+    }
+
+    /** @internal Enable state counters after the first Loop stats snapshot. */
+    public static function enableStatsTracking(): void
+    {
+        self::$statsTrackingEnabled = true;
+    }
+
+    /** @internal */
+    public static function isStatsTrackingEnabled(): bool
+    {
+        return self::$statsTrackingEnabled;
     }
 
     /** @internal Cleanup code may keep using cooperative waits during shutdown. */
