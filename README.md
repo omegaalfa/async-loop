@@ -30,7 +30,7 @@ até que ela termine ou chegue a um ponto de suspensão.
 - [Parar e encerrar o Loop](#parar-e-encerrar-o-loop)
 - [Estados](#estados)
 - [Callbacks e fairness](#callbacks-e-fairness)
-- [Observabilidade](OBSERVABILITY.md)
+- [Observabilidade](docs/OBSERVABILITY.md)
 - [Streams, drivers e portabilidade](#streams-drivers-e-portabilidade)
 - [O que o Loop não faz](#o-que-o-loop-não-faz)
 - [Problemas comuns](#problemas-comuns)
@@ -493,7 +493,7 @@ Envios que ainda aguardam capacidade falham com `ChannelClosedException`;
 recebimentos falham com a mesma exceção somente depois que o canal fechado
 fica vazio. Cancelar um consumidor após uma mensagem ter sido reservada devolve
 essa mensagem ao início da fila. O contrato completo está em
-[BOUNDED_CHANNEL.md](BOUNDED_CHANNEL.md).
+[BOUNDED_CHANNEL.md](docs/BOUNDED_CHANNEL.md).
 
 ## Erros e falhas não aguardadas
 
@@ -858,11 +858,11 @@ desempenho.
 
 ## Documentação complementar
 
-- [Cancelamento cooperativo](CANCELLATION.md)
-- [Shutdown](SHUTDOWN.md)
-- [Timeouts de I/O](IO_TIMEOUTS.md)
-- [Contrato e limites de drivers de I/O](IO_DRIVERS.md)
-- [Fairness do escalonador](SCHEDULING.md)
-- [Semáforo e backpressure](SEMAPHORE.md)
-- [Canal limitado e backpressure real](BOUNDED_CHANNEL.md)
-- [Observabilidade e estatísticas](OBSERVABILITY.md)
+- [Cancelamento cooperativo](docs/CANCELLATION.md)
+- [Shutdown](docs/SHUTDOWN.md)
+- [Timeouts de I/O](docs/IO_TIMEOUTS.md)
+- [Contrato e limites de drivers de I/O](docs/IO_DRIVERS.md)
+- [Fairness do escalonador](docs/SCHEDULING.md)
+- [Semáforo e backpressure](docs/SEMAPHORE.md)
+- [Canal limitado e backpressure real](docs/BOUNDED_CHANNEL.md)
+- [Observabilidade e estatísticas](docs/OBSERVABILITY.md)
