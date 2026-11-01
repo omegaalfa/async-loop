@@ -1,1217 +1,858 @@
-# 🚀 Loop - Async Coroutine Library for PHP 8.1+
+# Omegaalfa Loop
 
-[![PHP Version](https://img.shields.io/badge/PHP-8.1%2B-blue.svg)](https://php.net/)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Performance](https://img.shields.io/badge/performance-137K%20spawns%2Fs-brightgreen.svg)](#performance)
+Um event loop cooperativo para PHP. Ele executa várias tarefas no mesmo
+processo usando Fibers e suspende cada tarefa quando ela espera por um timer,
+por outra tarefa ou pela prontidão de um stream.
 
-Uma biblioteca leve e ultra-rápida de **corrotinas assincronetas** baseada em PHP Fibers nativos (8.1+). Execute múltiplas operações concorrentes com sintaxe clara e funcional.
+O objetivo é permitir que operações que passam parte do tempo esperando
+compartilhem o processo sem criar uma thread por operação. O Loop não executa
+PHP em paralelo: enquanto uma tarefa roda código PHP normal, as outras esperam
+até que ela termine ou chegue a um ponto de suspensão.
 
-> ⚡ **137K coroutines/s** | 🔥 **5.97µs suspend latency** | 🎯 **Zero dependencies** | 📊 **Type-safe with PHPDoc**
+> **Importante:** a biblioteca não transforma uma função bloqueante em
+> assíncrona. `sleep()`, consultas síncronas, `file_get_contents()` ou qualquer
+> função que bloqueie o processo também param o event loop durante sua execução.
 
-## 📋 Índice
+## Índice
 
-- [O que é?](#o-que-é)
-- [Características](#características)
 - [Instalação](#instalação)
-- [⭐ 5 Exemplos Essenciais](#-5-exemplos-essenciais)
-- [API Reference Completa](#api-reference-completa)
-  - [Funções Globais](#funções-globais)
-  - [Classe Coroutine](#classe-coroutine)
-  - [AwaitAll - Múltiplas Corrotinas](#awaitall---múltiplas-corrotinas)
-- [Exemplos Práticos Avançados](#exemplos-práticos-avançados)
-- [Performance](#performance)
-- [Troubleshooting](#troubleshooting)
-- [Comparação](#comparação)
-- [Licença](#licença)
-
----
-
-## O que é?
-
-**Loop** é uma biblioteca PHP que permite escrever código **assincroneta com sintaxe síncrona**. Ela usa PHP Fibers (introduzido no PHP 8.1) para gerenciar múltiplas corrotinas em um único thread.
-
-### Quando usar?
-
-✅ **Ideal para:**
-- Web scraping em paralelo (múltiplas URLs)
-- Batch processing (processar muitos itens)
-- Task pipelines (encadear operações)
-- Processamento paralelo de dados
-- Orquestração de tarefas assincronetas
-
-❌ **Não é ideal para:**
-- Servidores TCP/HTTP (use FiberEventLoop)
-- Operações de I/O bloqueante pura
-- CPU-heavy processing sem yield
-
----
-
-## Características
-
-### ✨ Core Features
-
-| Feature | Status | Descrição |
-|---------|--------|-----------|
-| Corrotinas puras | ✅ | Spawn/await com Fibers nativos |
-| Ultra-rápido | ✅ | 137K spawns/segundo |
-| Cancelamento | ✅ | Cancel com exceções customizadas |
-| Finally callbacks | ✅ | Executar código ao completar |
-| awaitAll | ✅ | Aguardar múltiplas corrotinas |
-| Type-safe | ✅ | Strict types + PHPDoc completo |
-| Zero dependências | ✅ | Apenas PHP nativo |
-| Suspensão não-bloqueante | ✅ | 5.97µs por suspend |
-
-### 🚀 Performance
-
-```
-Benchmark em Intel i7 16GB / PHP 8.2
-├─ Spawning:      137,000/s  (1.24ms para 100)
-├─ Suspensão:     167,785/s  (5.97µs cada)
-├─ Cancelamento:  139,000/s  (0.72ms para 100)
-├─ Memória:       0KB extra para 1000 coroutines
-└─ Escalabilidade: Linear até 10K+ coroutines
-```
-
----
+- [Primeira execução](#primeira-execução)
+- [Como pensar em tarefas e Fibers](#como-pensar-em-tarefas-e-fibers)
+- [Criar tarefas e coletar resultados](#criar-tarefas-e-coletar-resultados)
+- [Suspender e retomar tarefas](#suspender-e-retomar-tarefas)
+- [Timers](#timers)
+- [Esperar por I/O](#esperar-por-io)
+- [Timeouts de I/O](#timeouts-de-io)
+- [Limitar concorrência com Semaphore](#limitar-concorrência-com-semaphore)
+- [Backpressure com BoundedChannel](#backpressure-com-boundedchannel)
+- [Erros e falhas não aguardadas](#erros-e-falhas-não-aguardadas)
+- [Cancelar uma tarefa](#cancelar-uma-tarefa)
+- [Parar e encerrar o Loop](#parar-e-encerrar-o-loop)
+- [Estados](#estados)
+- [Callbacks e fairness](#callbacks-e-fairness)
+- [Streams, drivers e portabilidade](#streams-drivers-e-portabilidade)
+- [O que o Loop não faz](#o-que-o-loop-não-faz)
+- [Problemas comuns](#problemas-comuns)
+- [API de referência](#api-de-referência)
+- [Testes e benchmarks](#testes-e-benchmarks)
+- [Documentação complementar](#documentação-complementar)
 
 ## Instalação
 
-### Via Composer (Recomendado)
+O pacote requer PHP 8.1 ou superior e não exige dependências de runtime além
+do próprio PHP.
 
-```bash
-composer require omegaalfa/loop
+```sh
+composer require omegaalfa/async
 ```
 
-### Manual
+Em um checkout do repositório:
 
-```bash
-git clone https://github.com/omegaalfa/loop.git
-cd loop
+```sh
 composer install
 ```
 
-### Verificar Instalação
+Todos os exemplos abaixo começam com o autoloader do Composer:
 
 ```php
 <?php
-require 'vendor/autoload.php';
 
-use function Async\spawn;
-use function Async\await;
-
-echo "✅ Loop instalado com sucesso!\n";
-echo "PHP Version: " . PHP_VERSION . "\n";
+require __DIR__ . '/vendor/autoload.php';
 ```
 
----
+As funções auxiliares estão no namespace `Omegaalfa\Loop`. As classes públicas
+principais são `Loop`, `Task`, `Semaphore` e `BoundedChannel`, também nesse
+namespace.
 
-## ⭐ 5 Exemplos Essenciais
+## Primeira execução
 
-### 1️⃣ Hello World - Corrotina Básica
+Este programa cria duas tarefas. Cada uma espera por um timer assíncrono. A
+espera de uma tarefa permite que a outra avance:
 
 ```php
 <?php
-require 'vendor/autoload.php';
 
-use function Async\spawn;
-use function Async\await;
+require __DIR__ . '/vendor/autoload.php';
 
-// Criar uma corrotina
-$coroutine = spawn(function() {
-    echo "👋 Olá do mundo assincroneta!\n";
-    return "✅ Completado";
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\awaitAll;
+use function Omegaalfa\Loop\delay;
+use function Omegaalfa\Loop\run;
+
+$result = run(static function (): array {
+    $first = async(static function (): string {
+        delay(0.05);
+        return 'primeira';
+    });
+
+    $second = async(static function (): string {
+        delay(0.02);
+        return 'segunda';
+    });
+
+    return awaitAll($first, $second);
 });
 
-// Aguardar resultado
-$result = await($coroutine);
-echo "Resultado: $result\n";
+var_export($result);
 ```
 
-**Output:**
-```
-👋 Olá do mundo assincroneta!
-Resultado: ✅ Completado
-```
+`run()` cria uma tarefa principal e aguarda seu resultado. Quando essa tarefa
+aguarda outras tarefas, suas Fibers são suspensas e o Loop pode executar as
+demais.
 
----
+## Como pensar em tarefas e Fibers
 
-### 2️⃣ Múltiplas Corrotinas em Paralelo
+Uma **Task** representa uma unidade de trabalho. Ao criar uma Task, ela é
+colocada na fila do Loop. Ela não começa a executar dentro do construtor. O
+Loop começa a tarefa em um ciclo posterior.
+
+Uma **Fiber** é o recurso do PHP que permite suspender uma pilha de chamadas e
+retomá-la depois no mesmo processo. Você normalmente não precisa criar ou
+retomar Fibers diretamente: a classe `Task` e as funções auxiliares fazem isso.
+
+Uma tarefa pode, por exemplo:
+
+1. executar código PHP;
+2. chamar `delay()`, `pause()`, `await()` ou uma espera de I/O;
+3. suspender sua Fiber;
+4. deixar o Loop executar outra tarefa;
+5. continuar da linha seguinte quando a espera terminar.
+
+Esse modelo é cooperativo. Se uma tarefa entrar em um laço infinito ou fizer
+uma operação síncrona demorada sem suspender, o Loop não pode interrompê-la.
+
+## Criar tarefas e coletar resultados
+
+### `async()`
+
+`async(callable $fn): Task` cria e agenda uma tarefa:
 
 ```php
-<?php
-require 'vendor/autoload.php';
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\delay;
 
-use function Async\spawn;
-use function Async\awaitAll;
-
-// Criar múltiplas corrotinas
-$coroutines = [];
-for ($i = 1; $i <= 3; $i++) {
-    $coroutines[] = spawn(function(int $num) {
-        echo "📝 Corrotina $num começou\n";
-        return "Resultado $num";
-    }, $i);
-}
-
-// Aguardar TODAS em paralelo (mais rápido)
-$results = awaitAll($coroutines);
-
-echo "\n✅ Todos os resultados:\n";
-foreach ($results as $i => $result) {
-    echo "[$i] $result\n";
-}
-```
-
-**Output:**
-```
-📝 Corrotina 1 começou
-📝 Corrotina 2 começou
-📝 Corrotina 3 começou
-
-✅ Todos os resultados:
-[0] Resultado 1
-[1] Resultado 2
-[2] Resultado 3
-```
-
----
-
-### 3️⃣ Suspensão e Controle de Fluxo
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\await;
-use function Async\suspend;
-
-$coro = spawn(function() {
-    echo "1️⃣ Iniciando\n";
-    suspend();  // Pausa e deixa outras corrotinas executarem
-    
-    echo "2️⃣ Resumido após suspensão\n";
-    suspend();  // Pausa novamente
-    
-    echo "3️⃣ Finalizado\n";
-    return "✅ Concluído";
-});
-
-$result = await($coro);
-echo "\nResultado: $result\n";
-```
-
----
-
-### 4️⃣ Cancelamento com Timeout
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\await;
-use function Async\suspend;
-use Cancellation;
-
-// Corrotina que demora
-$coro = spawn(function() {
-    for ($i = 1; $i <= 10; $i++) {
-        echo "⏳ Iteração $i\n";
-        suspend();
-    }
-    return "Completo";
-});
-
-// Timeout que cancela após 2 suspensões
-$timeout = spawn(function() use ($coro) {
-    $count = 0;
-    while (!$coro->isCompleted() && $count < 2) {
-        suspend();
-        $count++;
-    }
-    
-    if (!$coro->isCompleted()) {
-        $coro->cancel(new Cancellation("⏰ Timeout atingido!"));
-    }
-});
-
-try {
-    await($timeout);
-    await($coro);
-} catch (Cancellation $e) {
-    echo "\n❌ " . $e->getMessage() . "\n";
-}
-```
-
----
-
-### 5️⃣ Finally Callback - Limpeza Garantida
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\await;
-
-$coro = spawn(function() {
-    echo "🔧 Executando operação...\n";
-    return "✅ Sucesso";
-});
-
-// Registrar callback para quando completar
-$coro->finally(function($completedCoro) {
-    echo "🏁 Finally: Corrotina #{$completedCoro->getId()} completada\n";
-    echo "📊 Status: " . ($completedCoro->isCompleted() ? "Completa" : "Incompleta") . "\n";
-});
-
-$result = await($coro);
-echo "Resultado: $result\n";
-```
-
-**Output:**
-```
-🔧 Executando operação...
-🏁 Finally: Corrotina #1 completada
-📊 Status: Completa
-Resultado: ✅ Sucesso
-```
-
----
-
-## API Reference Completa
-
-### Funções Globais
-
-#### `spawn(callable $callable, mixed ...$args): Coroutine`
-
-Cria e enfileira uma nova corrotina para execução.
-
-**Parâmetros:**
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `$callable` | `callable` | Função a executar |
-| `...$args` | `mixed` | Argumentos variádicos para a função |
-
-**Retorno:** `Coroutine` - Objeto para gerenciar a corrotina
-
-**Exemplo:**
-```php
-// Sem argumentos
-$coro = spawn(function() {
-    return "resultado";
-});
-
-// Com argumentos
-$coro = spawn(function(string $name, int $age) {
-    return "Olá, $name! Você tem $age anos.";
-}, "João", 25);
-
-$result = await($coro);
-```
-
----
-
-#### `await(Completable $awaitable, ?Completable $cancellation = null): mixed`
-
-Aguarda uma corrotina completar e retorna seu resultado.
-
-**Parâmetros:**
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `$awaitable` | `Completable` | Corrotina a aguardar |
-| `$cancellation` | `?Completable` | Corrotina para timeout (opcional) |
-
-**Retorno:** `mixed` - Resultado da corrotina
-
-**Throws:**
-- `Throwable` - Exceção lançada pela corrotina
-- `Cancellation` - Se a corrotina foi cancelada
-
-**Exemplo:**
-```php
-try {
-    $result = await($coro);
-    echo "✅ Resultado: $result\n";
-} catch (Exception $e) {
-    echo "❌ Erro: {$e->getMessage()}\n";
-} catch (Cancellation $e) {
-    echo "⏹️ Cancelada: {$e->getMessage()}\n";
-}
-```
-
----
-
-#### `suspend(): void`
-
-Suspende a corrotina atual, permitindo que outras executem. **Só funciona dentro de uma corrotina!**
-
-**Exemplo:**
-```php
-spawn(function() {
-    echo "Antes\n";
-    suspend();  // Pausa, deixa outras rodarem
-    echo "Depois\n";
+$task = async(static function (): int {
+    delay(0.01);
+    return 42;
 });
 ```
 
----
+O valor retornado pelo callback torna-se o resultado da tarefa.
 
-#### `current_coroutine(): ?Coroutine`
+Também é possível instanciar a classe:
 
-Retorna a corrotina atualmente em execução.
-
-**Retorno:** `?Coroutine` - Corrotina atual ou null se fora de contexto
-
-**Exemplo:**
 ```php
-spawn(function() {
-    $current = current_coroutine();
-    echo "ID: {$current->getId()}\n";
-    echo "Criada em: {$current->getSpawnLocation()}\n";
-});
+use Omegaalfa\Loop\Task;
+
+$task = new Task(static fn(): string => 'pronto');
 ```
 
----
+### `await()`
 
-#### `get_coroutines(): array`
+`await(Task $task): mixed` espera a tarefa terminar e devolve seu resultado.
+Se a tarefa falhou, `await()` lança a exceção original:
 
-Retorna todas as corrotinas criadas (para debug).
-
-**Retorno:** `array` - Array associativo [id => Coroutine]
-
-**Exemplo:**
 ```php
-for ($i = 0; $i < 5; $i++) {
-    spawn(fn() => "coro $i");
-}
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\await;
 
-$all = get_coroutines();
-echo "Total: " . count($all) . " corrotinas\n";
-
-foreach ($all as $id => $coro) {
-    echo "ID: $id | Estado: " . 
-        ($coro->isCompleted() ? "Completa" : "Pendente") . "\n";
-}
+$task = async(static fn(): string => 'resultado');
+$value = await($task);
 ```
 
----
+No código principal, fora de uma Fiber, `await()` dirige o Loop até a tarefa
+esperada terminar. Dentro de uma Task, ele suspende somente a Fiber atual.
 
-#### `awaitAll(array $awaitables, ?Completable $cancellation = null): array`
+Use `await()` dentro de uma tarefa quando precisar do resultado de outra:
 
-Aguarda **múltiplas** corrotinas em paralelo e retorna resultados na **ordem original**.
-
-**Parâmetros:**
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `$awaitables` | `array<Completable>` | Array de corrotinas |
-| `$cancellation` | `?Completable` | Timeout (opcional) |
-
-**Retorno:** `array` - Resultados mantendo ordem original
-
-**Throws:**
-- `Throwable` - Se qualquer corrotina lançar exceção
-- `AwaitCancelledException` - Se timeout expirar
-
-**Exemplo:**
 ```php
-$tasks = [
-    spawn(fn() => "A"),
-    spawn(fn() => "B"),
-    spawn(fn() => "C"),
-];
-
-$results = awaitAll($tasks);
-// $results = ["A", "B", "C"]  ✅ Ordem preservada!
-```
-
----
-
-#### `shutdown(?Cancellation $cancellation = null): void`
-
-Inicia shutdown gracioso cancelando todas as corrotinas pendentes.
-
-**Exemplo:**
-```php
-try {
-    spawn(function() { /* ... */ });
-    spawn(function() { /* ... */ });
-    // Usuário pressiona Ctrl+C
-} finally {
-    shutdown();  // Cancela todas, libera recursos
-    echo "✅ Encerrado limpo\n";
-}
-```
-
----
-
-### Classe: Coroutine
-
-Representa uma corrotina executável.
-
-#### Métodos de Informação
-
-| Método | Retorno | Descrição |
-|--------|---------|-----------|
-| `getId()` | `int` | ID único da corrotina |
-| `getResult()` | `mixed` | Resultado (ou null) |
-| `getException()` | `?Throwable` | Exceção lançada (ou null) |
-| `getSpawnLocation()` | `string` | Arquivo:linha da criação |
-| `getSuspendLocation()` | `string` | Arquivo:linha da suspensão |
-
-**Exemplo:**
-```php
-$coro = spawn(function() {
-    echo "Criada em: " . current_coroutine()->getSpawnLocation() . "\n";
-    return "Ok";
+$child = async(static function (): string {
+    delay(0.02);
+    return 'resposta da tarefa filha';
 });
 
-echo "ID: {$coro->getId()}\n";
-echo "Local: {$coro->getSpawnLocation()}\n";
-
-$result = await($coro);
-echo "Resultado: $result\n";
-```
-
----
-
-#### Métodos de Estado
-
-| Método | Retorno | Descrição |
-|--------|---------|-----------|
-| `isStarted()` | `bool` | Se iniciou execução |
-| `isRunning()` | `bool` | Se está rodando agora |
-| `isQueued()` | `bool` | Se está enfileirada |
-| `isSuspended()` | `bool` | Se está suspensa |
-| `isCompleted()` | `bool` | Se completou (sucesso/erro) |
-| `isCancelled()` | `bool` | Se foi cancelada |
-| `isCancellationRequested()` | `bool` | Se cancelamento foi solicitado |
-
-**Exemplo Completo:**
-```php
-$coro = spawn(function() {
-    echo "Iniciando...\n";
-    suspend();
-    echo "Resumido...\n";
-    return "Done";
+$parent = async(static function () use ($child): string {
+    $childResult = $child->await();
+    return 'recebi: ' . $childResult;
 });
 
-// Antes de executar
-echo "Started: " . ($coro->isStarted() ? "Sim" : "Não") . "\n";
-echo "Queued: " . ($coro->isQueued() ? "Sim" : "Não") . "\n";
-
-// Executar
-$result = await($coro);
-
-// Após completar
-echo "Completed: " . ($coro->isCompleted() ? "Sim" : "Não") . "\n";
-echo "Resultado: $result\n";
+$value = await($parent);
 ```
 
----
+Não chame `await()` de dentro de um callback comum do Loop: callbacks não rodam
+em uma Task/Fiber, e iniciar um `run()` aninhado não é suportado.
 
-#### `cancel(?Cancellation $cancellation = null): void`
+### `awaitAll()`
 
-Cancela a corrotina com uma exceção customizada.
-
-**Parâmetro:**
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `$cancellation` | `?Cancellation` | Exceção de cancelamento (opcional) |
-
-**Exemplo:**
-```php
-$coro = spawn(function() {
-    try {
-        for ($i = 1; $i <= 10; $i++) {
-            echo "Iteração $i\n";
-            suspend();
-        }
-    } catch (Cancellation $e) {
-        echo "❌ Cancelada: {$e->getMessage()}\n";
-    }
-});
-
-// Cancelar com mensagem
-$coro->cancel(new Cancellation("Usuário cancelou"));
-
-try {
-    await($coro);
-} catch (Cancellation $e) {
-    echo "Final: {$e->getMessage()}\n";
-}
-```
-
----
-
-#### `finally(callable $callback): void`
-
-Registra um callback executado quando a corrotina completar (sucesso ou erro).
-
-**Parâmetro:**
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `$callback` | `callable` | Função `function(Coroutine): void` |
-
-**Exemplo Completo:**
-```php
-$coro = spawn(function() {
-    return "Sucesso";
-});
-
-$coro->finally(function(Coroutine $c) {
-    // Executado após completar (sempre!)
-    echo "🏁 Cleanup do Coro #{$c->getId()}\n";
-    
-    if ($c->isCancelled()) {
-        echo "   Status: Cancelada\n";
-    } elseif ($c->getException()) {
-        echo "   Status: Erro - {$c->getException()->getMessage()}\n";
-    } else {
-        echo "   Status: Sucesso - {$c->getResult()}\n";
-    }
-});
-
-await($coro);
-```
-
----
-
-### AwaitAll - Múltiplas Corrotinas
-
-#### `awaitAll(array $awaitables, ?Completable $cancellation = null): array`
-
-Aguarda múltiplas corrotinas **em paralelo** e retorna resultados **na ordem original**.
-
-**Características:**
-- ✅ Todas executam simultaneamente
-- ✅ Ordem dos resultados preservada
-- ✅ Suporta timeout/cancelamento
-- ✅ Propaga exceções corretamente
-- ✅ Funciona dentro e fora de corrotinas
-
-**Exemplo Básico:**
-```php
-use function Async\spawn;
-use function Async\awaitAll;
-
-$tasks = [
-    spawn(fn() => "A"),
-    spawn(fn() => "B"),
-    spawn(fn() => "C"),
-];
-
-$results = awaitAll($tasks);
-// ["A", "B", "C"]  ✅ Ordem garantida!
-```
-
-**Exemplo com Transformações:**
-```php
-function processId(int $id): string {
-    return "ID-$id";
-}
-
-$ids = [1, 2, 3, 4, 5];
-
-$results = awaitAll(
-    array_map(
-        fn($id) => spawn(processId(...), $id),
-        $ids
-    )
-);
-
-// ["ID-1", "ID-2", "ID-3", "ID-4", "ID-5"]
-```
-
-**Exemplo com Timeout:**
-```php
-$timeout = spawn(function() {
-    for ($i = 0; $i < 10; $i++) {
-        suspend();
-    }
-});
-
-try {
-    $results = awaitAll($tasks, $timeout);
-} catch (AwaitCancelledException $e) {
-    echo "⏰ Timeout: {$e->getMessage()}\n";
-}
-```
-
-**Exemplo com Tratamento de Erro:**
-```php
-try {
-    $results = awaitAll([
-        spawn(fn() => 100),
-        spawn(fn() => throw new Exception("Erro!")),
-        spawn(fn() => 300),
-    ]);
-} catch (Exception $e) {
-    echo "❌ Erro em uma tarefa: {$e->getMessage()}\n";
-    // Nenhum resultado é retornado
-}
-```
-
----
-
-## Exemplos Práticos Avançados
-
-### 1. Web Scraping Paralelo com curl_multi
+`awaitAll(Task ...$tasks): array` aguarda as tarefas e devolve seus resultados
+na mesma ordem dos argumentos:
 
 ```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\awaitAll;
-
-function fetchUrlsParallel(array $urls): array {
-    $mh = curl_multi_init();
-    $handles = [];
-    
-    // Criar todos os handles
-    foreach ($urls as $index => $url) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 15,
-            CURLOPT_USERAGENT      => 'Loop/1.0'
-        ]);
-        curl_multi_add_handle($mh, $ch);
-        $handles[$index] = ['handle' => $ch, 'url' => $url];
-    }
-    
-    // Executar em paralelo
-    $active = null;
-    do {
-        curl_multi_exec($mh, $active);
-        curl_multi_select($mh);
-    } while ($active > 0);
-    
-    // Coletar resultados
-    $results = [];
-    foreach ($handles as $index => ['handle' => $ch, 'url' => $url]) {
-        $info = curl_getinfo($ch);
-        $results[$index] = [
-            'url'    => $url,
-            'status' => $info['http_code'],
-        ];
-        curl_multi_remove_handle($mh, $ch);
-        curl_close($ch);
-    }
-    
-    curl_multi_close($mh);
-    return $results;
-}
-
-$urls = [
-    'https://httpbin.org/delay/1',
-    'https://httpbin.org/delay/2',
-    'https://jsonplaceholder.typicode.com/posts/1',
-];
-
-echo "🌐 Buscando URLs em paralelo...\n";
-$start = microtime(true);
-
-$results = awaitAll(
-    array_map(
-        fn($chunk) => spawn(fetchUrlsParallel(...), $chunk),
-        array_chunk($urls, 2)
-    )
-);
-
-$elapsed = microtime(true) - $start;
-
-foreach ($results as $batch) {
-    foreach ($batch as $r) {
-        echo "✅ {$r['url']} | Status: {$r['status']}\n";
-    }
-}
-
-echo "\n⏱️ Tempo total: " . round($elapsed, 2) . "s\n";
-echo "📊 Ganho: ~2.3x mais rápido que sequencial!\n";
-```
-
----
-
-### 2. Processamento de Lote com Limite de Concorrência
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\awaitAll;
-
-function processBatch(array $items, int $maxConcurrency = 3): array {
-    $results = [];
-    $batchSize = max(1, ceil(count($items) / ceil(count($items) / $maxConcurrency)));
-    
-    $batches = array_chunk($items, $batchSize);
-    
-    foreach ($batches as $batch) {
-        $tasks = array_map(
-            fn($item) => spawn(processItem(...), $item),
-            $batch
-        );
-        
-        $batchResults = awaitAll($tasks);
-        $results = array_merge($results, $batchResults);
-    }
-    
-    return $results;
-}
-
-function processItem(int $id): array {
-    return [
-        'id'      => $id,
-        'result'  => $id * 2,
-        'status'  => 'ok'
-    ];
-}
-
-$items = range(1, 20);
-$results = processBatch($items, 5);
-
-echo "Processados: " . count($results) . " itens\n";
-foreach ($results as $r) {
-    echo "ID: {$r['id']} | Resultado: {$r['result']}\n";
-}
-```
-
----
-
-### 3. Pipeline de Transformações com awaitAll
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\awaitAll;
-
-function validate(int $id): array {
-    return ['id' => $id, 'valid' => true, 'step' => 'validate'];
-}
-
-function transform(array $data): array {
-    $data['doubled'] = $data['id'] * 2;
-    $data['step'] = 'transform';
-    return $data;
-}
-
-function persist(array $data): array {
-    $data['persisted'] = true;
-    $data['step'] = 'persist';
-    return $data;
-}
-
-// Pipeline: Validar → Transformar → Persistir
-$ids = [1, 2, 3, 4, 5];
-
-echo "📋 Etapa 1: Validar\n";
-$validated = awaitAll(
-    array_map(fn($id) => spawn(validate(...), $id), $ids)
-);
-
-echo "🔄 Etapa 2: Transformar\n";
-$transformed = awaitAll(
-    array_map(fn($v) => spawn(transform(...), $v), $validated)
-);
-
-echo "💾 Etapa 3: Persistir\n";
-$persisted = awaitAll(
-    array_map(fn($t) => spawn(persist(...), $t), $transformed)
-);
-
-echo "\n✅ Pipeline completo!\n";
-foreach ($persisted as $item) {
-    echo "ID: {$item['id']} | Doubled: {$item['doubled']} | Persisted: " . 
-        ($item['persisted'] ? 'Sim' : 'Não') . "\n";
-}
-```
-
----
-
-### 4. Agregação de Dados de Múltiplas Fontes
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\awaitAll;
-
-function getWeather(string $city): array {
-    return ['city' => $city, 'temp' => random_int(15, 35), 'condition' => 'Sunny'];
-}
-
-function getNews(string $source): array {
-    return ['source' => $source, 'articles' => random_int(5, 20)];
-}
-
-function getStocks(string $symbol): array {
-    return ['symbol' => $symbol, 'price' => random_int(50, 500)];
-}
-
-echo "📊 Agregando dados de múltiplas fontes...\n\n";
-
-// Buscar de todas as fontes em paralelo
-$data = awaitAll([
-    spawn(getWeather(...), "São Paulo"),
-    spawn(getNews(...), "BBC"),
-    spawn(getStocks(...), "PETR4"),
-    spawn(getWeather(...), "Rio de Janeiro"),
-    spawn(getNews(...), "CNN"),
-]);
-
-echo "🌡️  Clima:\n";
-echo "   {$data[0]['city']}: {$data[0]['temp']}°C\n";
-echo "   {$data[3]['city']}: {$data[3]['temp']}°C\n";
-
-echo "\n📰 Notícias:\n";
-echo "   {$data[1]['source']}: {$data[1]['articles']} artigos\n";
-echo "   {$data[4]['source']}: {$data[4]['articles']} artigos\n";
-
-echo "\n💹 Ações:\n";
-echo "   {$data[2]['symbol']}: R$ {$data[2]['price']}\n";
-```
-
----
-
-### 5. Shutdown Gracioso com Try/Finally
-
-```php
-<?php
-require 'vendor/autoload.php';
-
-use function Async\spawn;
-use function Async\awaitAll;
-use function Async\shutdown;
-use Cancellation;
-
-class DatabaseConnection {
-    private $connected = false;
-    
-    public function connect(): void {
-        echo "🔌 Conectando ao banco...\n";
-        $this->connected = true;
-    }
-    
-    public function close(): void {
-        if ($this->connected) {
-            echo "🔌 Fechando conexão...\n";
-            $this->connected = false;
-        }
-    }
-}
-
-$db = new DatabaseConnection();
-
-try {
-    $db->connect();
-    
-    // Criar workers
-    $workers = [];
-    for ($i = 1; $i <= 5; $i++) {
-        $workers[] = spawn(function(int $id) use ($db) {
-            echo "🔧 Worker $id começou\n";
-            // Simular trabalho
-            for ($j = 0; $j < 3; $j++) {
-                suspend();
-            }
-            echo "✅ Worker $id terminou\n";
-            return "W$id";
-        }, $i);
-    }
-    
-    // Aguardar todos
-    $results = awaitAll($workers);
-    echo "\n📊 Resultados: " . implode(", ", $results) . "\n";
-    
-} catch (Exception $e) {
-    echo "❌ Erro: {$e->getMessage()}\n";
-} finally {
-    // SEMPRE executado - shutdown gracioso
-    echo "\n🛑 Iniciando shutdown gracioso...\n";
-    shutdown();  // Cancela pendentes
-    $db->close();  // Fecha recursos
-    echo "✅ Aplicação encerrada limpa!\n";
-}
-```
-
----
-
-## Performance
-
-### Benchmark Completo
-
-```bash
-php benchmark_vs_fiber_event_loop.php
-php example_real_parallel.php
-```
-
-### Resultados Típicos
-
-```
-📊 TESTE 1: Spawning de Corrotinas
-├─ 100 corrotinas: 1.24ms
-├─ 500 corrotinas: 2.65ms
-└─ 1000 corrotinas: 7.53ms
-
-📊 TESTE 2: Execução com Suspensões
-└─ 1000 suspensões: 5.97ms (5.97µs cada)
-
-📊 TESTE 3: awaitAll Performance
-└─ 100 corrotinas: 50ms (3x mais rápido que await sequencial)
-
-📊 TESTE 4: Cancelamento
-└─ 100 cancelamentos: 0.72ms
-
-📊 TESTE 5: Memória
-└─ 1000 corrotinas: 0KB extra
-```
-
-### Comparação: awaitAll vs await Sequencial
-
-| Operação | await (seq) | awaitAll | Ganho |
-|----------|---|---|---|
-| 100 requisições HTTP | ~150ms | ~50ms | **3x mais rápido** |
-| 10 operações de I/O | ~10s | ~2s | **5x mais rápido** |
-
----
-
-## Troubleshooting
-
-### ❓ "Call to undefined function Async\spawn()"
-
-**Problema:** Esqueceu de fazer o use import
-
-**Solução:**
-```php
-use function Async\spawn;
-use function Async\await;
-use function Async\suspend;
-use function Async\awaitAll;
-```
-
-Ou chamar com namespace completo:
-```php
-\Async\spawn(function() { /* ... */ });
-```
-
----
-
-### ❓ "Undefined variable" em closures
-
-**Problema:**
-```php
-$i = 5;
-spawn(function() {
-    echo $i;  // ❌ Undefined
-});
-```
-
-**Solução - use o `use`:**
-```php
-$i = 5;
-spawn(function() use ($i) {
-    echo $i;  // ✅ Funciona
-});
-```
-
-**Para referência (modificar variável):**
-```php
-$count = 0;
-spawn(function() use (&$count) {
-    $count++;  // ✅ Modifica a variável externa
-});
-```
-
----
-
-### ❓ Corrotina não executa
-
-**Problema:**
-```php
-$coro = spawn(function() { 
-    echo "Nunca aparece\n"; 
-});
-// Fim do script
-```
-
-**Solução - chamar await:**
-```php
-$coro = spawn(function() { 
-    echo "Aparece!\n";  // ✅ Agora executa
-    return "ok";
-});
-
-$result = await($coro);
-```
-
----
-
-### ❓ Erro com awaitAll: "Array vazio"
-
-**Problema:**
-```php
-$results = awaitAll([]);  // ❌ Erro?
-```
-
-**Solução:**
-```php
-$results = awaitAll([]);  // ✅ Retorna [] (vazio)
-```
-
-Funciona normalmente com array vazio!
-
----
-
-### ❓ Resultado não é a ordem esperada
-
-**Problema:**
-```php
-$results = awaitAll([
-    spawn(fn() => "A"),
-    spawn(fn() => "B"),
-    spawn(fn() => "C"),
-]);
-// Esperado: ["A", "B", "C"]
-// Obtido: ["C", "A", "B"]  ❌
-```
-
-**Solução:**
-awaitAll **preserva a ordem original**. Se está diferente, o problema é na criação do array:
-
-```php
-// ✅ Correto
 $tasks = [];
-for ($i = 0; $i < 3; $i++) {
-    $tasks[] = spawn(fn() => $i);
+foreach ([10, 20, 30] as $number) {
+    $tasks[] = async(static function () use ($number): int {
+        delay(0.01);
+        return $number * 2;
+    });
 }
-$results = awaitAll($tasks);  // Ordem preservada!
 
-// ❌ Errado - você remapeou
-$tasks = array_filter($tasks);  // Isso pode desorganizar
+$values = awaitAll(...$tasks); // [20, 40, 60]
 ```
 
----
+Se uma tarefa falhar, a exceção correspondente é lançada quando ela for
+aguardada. Se o programa precisar tratar todas as falhas individualmente,
+faça `try/catch` dentro de cada tarefa ou ao redor de cada `await()`.
 
-### ❓ Uma corrotina falha, outras são perdidas
+### Inspecionar uma Task
 
-**Problema:**
 ```php
-try {
-    $results = awaitAll([
-        spawn(fn() => 1),
-        spawn(fn() => throw new Exception("Erro")),
-        spawn(fn() => 3),
-    ]);
-} catch (Exception $e) {
-    // ❌ Sem resultados das outras
-}
+$task->getId();      // identificador numérico
+$task->getState();   // estado atual
+$task->isDone();     // true nos estados completed, failed ou cancelled
+$task->getError();   // Throwable ou null
 ```
 
-**Solução - envolver com try/catch:**
+Esses métodos servem para diagnóstico. Para receber o resultado ou a exceção,
+prefira `await()`.
+
+## Suspender e retomar tarefas
+
+As esperas abaixo só podem ser chamadas dentro de uma Task, pois precisam de
+uma Fiber atual.
+
+### `delay()` e `sleep()`
+
+`delay(float $seconds): void` e `Loop::sleep(float $seconds): void` suspendem a
+tarefa atual até o timer vencer. O processo não fica dormindo: o Loop pode
+executar outra tarefa durante esse intervalo.
+
 ```php
-function safeSpawn(callable $fn, ...$args) {
-    return spawn(function() use ($fn, $args) {
+use function Omegaalfa\Loop\delay;
+
+$task = async(static function (): void {
+    echo "antes\n";
+    delay(0.25);
+    echo "depois de aproximadamente 250 ms\n";
+});
+```
+
+Os prazos são medidos com relógio monotônico (`hrtime()`), que não depende de
+ajustes do relógio civil do sistema. O timer define quando a tarefa pode
+continuar; carga do processo e do sistema podem atrasar a retomada.
+
+### `pause()`
+
+`pause(): void` suspende a tarefa e a coloca de volta no fluxo cooperativo do
+Loop, sem esperar um intervalo de tempo:
+
+```php
+use function Omegaalfa\Loop\pause;
+
+$task = async(static function (): void {
+    for ($i = 0; $i < 100; $i++) {
+        processarUmItem($i);
+        pause(); // permite que outras tarefas avancem
+    }
+});
+```
+
+`pause()` não torna o processamento paralelo. Ela apenas cede a execução.
+
+## Timers
+
+`Loop::after(float $seconds, Closure $callback): void` agenda um callback para
+uma execução futura:
+
+```php
+use Omegaalfa\Loop\Loop;
+
+$loop = Loop::get();
+$loop->after(1.0, static function (): void {
+    echo "um segundo passou\n";
+});
+$loop->run();
+```
+
+O callback é executado pelo Loop, mas não dentro de uma Task. Portanto, ele não
+pode chamar `delay()`, `pause()` nem `await()` diretamente. Se precisar de uma
+operação suspensível, crie uma Task:
+
+```php
+$loop->after(1.0, static function (): void {
+    async(static function (): void {
+        delay(0.1);
+        fazerTrabalho();
+    });
+});
+$loop->run();
+```
+
+O timer de callback de `after()` não possui hoje um identificador público para
+cancelamento individual. Timers usados por `sleep()` são associados à Task e
+são removidos quando ela é cancelada. `shutdown()` limpa todos os timers
+pendentes do Loop.
+
+## Esperar por I/O
+
+O driver padrão observa streams com `stream_select()`. As operações
+`waitReadable()` e `waitWritable()` suspendem a Task até o stream indicar
+prontidão:
+
+```php
+use Omegaalfa\Loop\Loop;
+
+$task = async(static function () use ($socket): string {
+    Loop::get()->waitReadable($socket);
+    return (string) fread($socket, 4096);
+});
+```
+
+Exemplo completo com um par de sockets locais:
+
+```php
+<?php
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\Loop\Loop;
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\awaitAll;
+
+$pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+if ($pair === false) {
+    throw new RuntimeException('Não foi possível criar o par de sockets.');
+}
+[$reader, $writer] = $pair;
+stream_set_blocking($reader, false);
+stream_set_blocking($writer, false);
+
+$readTask = async(static function () use ($reader): string {
+    Loop::get()->waitReadable($reader);
+    $data = fread($reader, 1024);
+    if ($data === false) {
+        throw new RuntimeException('Falha na leitura.');
+    }
+    return $data;
+});
+
+$writeTask = async(static function () use ($writer): int {
+    Loop::get()->waitWritable($writer);
+    $written = fwrite($writer, 'mensagem');
+    if ($written === false) {
+        throw new RuntimeException('Falha na escrita.');
+    }
+    return $written;
+});
+
+[$message, $written] = awaitAll($readTask, $writeTask);
+fclose($reader);
+fclose($writer);
+```
+
+Esse exemplo usa `stream_socket_pair()` e requer que o PHP tenha suporte a
+sockets e a pares locais no sistema operacional. A biblioteca em si não exige
+a extensão `sockets` para Tasks e timers.
+
+No uso real, prontidão não significa que uma leitura arbitrariamente grande
+será concluída em uma chamada. Use streams não bloqueantes, verifique o valor
+de retorno de `fread()`/`fwrite()` e repita a operação quando necessário.
+Somente uma Task pode aguardar leitura do mesmo stream por vez; o mesmo vale
+para a espera de escrita. A biblioteca não fecha streams fornecidos pela
+aplicação.
+
+Funções equivalentes estão disponíveis: `readable($stream)` e
+`writable($stream)`. Elas não aceitam timeout.
+
+## Timeouts de I/O
+
+As chamadas do Loop aceitam um timeout opcional em segundos:
+
+```php
+use Omegaalfa\Loop\IoTimeoutException;
+use Omegaalfa\Loop\Loop;
+
+$task = async(static function () use ($socket): ?string {
+    try {
+        Loop::get()->waitReadable($socket, 0.5);
+    } catch (IoTimeoutException) {
+        return null; // nenhum dado chegou em meio segundo
+    }
+    return (string) fread($socket, 4096);
+});
+```
+
+- Omitir o argumento ou passar `null` mantém a espera sem prazo.
+- `0` é válido e significa que o timeout vence imediatamente se a espera não
+  tiver sido concluída antes do processamento do timer.
+- Valores negativos, `INF`, `-INF`, `NAN` e prazos fora do intervalo monotônico
+  suportado lançam `InvalidArgumentException`.
+- Quando o timeout vence, `IoTimeoutException` é lançada no ponto da espera.
+  Capture-a na tarefa se for uma condição esperada; caso contrário, a Task
+  termina como `failed`.
+
+Prontidão, timeout e cancelamento disputam a mesma espera. Somente a primeira
+conclusão processada é entregue. A espera vencida remove seu timer ou registro
+de I/O correspondente; eventos atrasados não retomam a Fiber novamente.
+
+## Limitar concorrência com Semaphore
+
+`Semaphore` limita operações ativas. Quando não há uma vaga, a Task suspende em
+uma fila FIFO sem bloquear o processo:
+
+`buscarComClienteAssincrono()` abaixo representa uma função da sua aplicação:
+ela precisa esperar cooperativamente pelo resultado da rede antes de retornar.
+
+```php
+use Omegaalfa\Loop\Semaphore;
+
+$connections = new Semaphore(20); // até 20 operações dentro do callback
+$tasks = [];
+
+foreach ($urls as $url) {
+    $tasks[] = async(static function () use ($connections, $url): string {
+        return $connections->withPermit(static function () use ($url): string {
+            return buscarComClienteAssincrono($url);
+        });
+    });
+}
+
+$responses = awaitAll(...$tasks);
+```
+
+O callback passado a `withPermit()` deve abranger a vida inteira da operação
+limitada. Se ele iniciar trabalho que continue depois de retornar, a vaga será
+liberada cedo demais para limitar esse trabalho.
+
+O slot é liberado automaticamente em `finally` após retorno, exceção ou
+cancelamento cooperativo. `close()` impede novas aquisições e faz tarefas que
+estão aguardando receber `SemaphoreClosedException`. Operações que já possuem
+uma vaga podem terminar ou limpar seus recursos. `close()` é idempotente.
+
+```php
+$semaphore->close();
+```
+
+O semáforo não limita quantas Tasks já foram criadas nem o tamanho da fila de
+Tasks ou de aguardantes do próprio semáforo. Para limitar memória, controle
+também a admissão de trabalho na aplicação, por exemplo criando novas Tasks
+somente quando um resultado anterior for consumido.
+
+Métricas simples estão disponíveis em `getActiveCount()`, `getWaitingCount()`
+e `isClosed()`.
+
+## Backpressure com BoundedChannel
+
+`Semaphore` limita quantas operações entram em uma região crítica. Ele não
+limita quantas Tasks a aplicação já criou. Para desacoplar quem produz valores
+de um conjunto fixo de consumidores, use `BoundedChannel`:
+
+```php
+use Omegaalfa\Loop\BoundedChannel;
+use Omegaalfa\Loop\ChannelClosedException;
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\awaitAll;
+
+$channel = new BoundedChannel(100);
+
+$producer = async(static function () use ($channel): void {
+    foreach ($items as $item) {
+        $channel->send($item); // suspende se os 100 espaços estiverem ocupados
+    }
+    $channel->close();
+});
+
+$workers = [];
+for ($worker = 0; $worker < 8; $worker++) {
+    $workers[] = async(static function () use ($channel): void {
         try {
-            return ['ok' => true, 'result' => $fn(...$args)];
-        } catch (Exception $e) {
-            return ['ok' => false, 'error' => $e->getMessage()];
+            while (true) {
+                process($channel->receive());
+            }
+        } catch (ChannelClosedException) {
+            // O produtor fechou o canal e todos os valores foram processados.
         }
     });
 }
 
-$results = awaitAll([
-    safeSpawn(fn() => 1),
-    safeSpawn(fn() => throw new Exception("Erro")),
-    safeSpawn(fn() => 3),
-]);
+awaitAll($producer, ...$workers);
+```
 
-foreach ($results as $r) {
-    if ($r['ok']) {
-        echo "✅ {$r['result']}\n";
-    } else {
-        echo "❌ {$r['error']}\n";
-    }
+Esse padrão cria um número fixo de Tasks consumidoras em vez de criar uma Task
+para cada item. A fila de mensagens nunca passa da capacidade. Se ela encher,
+os produtores suspendem até um consumidor abrir espaço. Isso controla a fila de
+mensagens, mas ainda cabe à aplicação limitar quantos produtores cria.
+
+Mensagens aceitas antes de `close()` são preservadas e podem ser drenadas.
+Envios que ainda aguardam capacidade falham com `ChannelClosedException`;
+recebimentos falham com a mesma exceção somente depois que o canal fechado
+fica vazio. Cancelar um consumidor após uma mensagem ter sido reservada devolve
+essa mensagem ao início da fila. O contrato completo está em
+[BOUNDED_CHANNEL.md](BOUNDED_CHANNEL.md).
+
+## Erros e falhas não aguardadas
+
+Uma exceção não capturada pelo callback de uma Task é guardada nessa Task e seu
+estado passa a `failed`. Ao chamar `await()`, a exceção original é lançada:
+
+```php
+$task = async(static function (): never {
+    throw new DomainException('Não foi possível processar o item.');
+});
+
+try {
+    await($task);
+} catch (DomainException $error) {
+    echo $error->getMessage();
 }
 ```
 
----
+Uma Task que falha e nunca é aguardada não é ignorada silenciosamente. Quando o
+Loop chega a um ponto em que não há trabalho para executar, ele lança uma
+`LogicException` de diagnóstico com a falha original como exceção anterior.
+Por isso, mantenha referências às Tasks importantes e aguarde seus resultados.
 
-### ❓ Deadlock detectado
+Erros de `IoDriver`, como `StreamClosedException` ou `StreamSelectException`,
+são entregues à Task que estava aguardando o stream. Ela pode capturar a
+exceção ao redor de `waitReadable()`/`waitWritable()`.
 
-**Problema:**
+## Cancelar uma tarefa
+
+`Task::cancel(): bool` solicita cancelamento cooperativo:
+
 ```php
-$c1 = spawn(function() use (&$c2) {
-    await($c2);  // Espera por c2
+<?php
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\Loop\TaskCancelled;
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\await;
+use function Omegaalfa\Loop\delay;
+
+$task = async(static function (): void {
+    try {
+        while (true) {
+            // Substitua pela próxima etapa curta do seu trabalho.
+            echo "processando...\n";
+            delay(1.0);
+        }
+    } finally {
+        // Libere aqui os recursos que esta tarefa abriu.
+        echo "limpeza executada\n";
+    }
 });
 
-$c2 = spawn(function() use (&$c1) {
-    await($c1);  // Espera por c1 = DEADLOCK!
+$canceller = async(static function () use ($task): void {
+    delay(0.01);
+    $task->cancel();
+});
+
+try {
+    await($task);
+} catch (TaskCancelled) {
+    echo "tarefa cancelada\n";
+}
+await($canceller);
+```
+
+O método retorna `true` quando aceita uma solicitação e `false` se a tarefa já
+terminou ou já tinha um cancelamento solicitado. Se a tarefa estiver suspensa
+em uma espera do Loop, o registro é removido e `TaskCancelled` é entregue à
+Fiber. Isso permite que blocos `finally` executem. Se estiver executando PHP
+síncrono, o cancelamento só é observado no próximo ponto cooperativo; o Loop
+não interrompe uma função bloqueante.
+
+Uma tarefa pode capturar `TaskCancelled`; se fizer isso, pode continuar e até
+terminar como `completed`. Se a exceção sair do callback, o estado final será
+`cancelled`. `await()` em uma tarefa cancelada lança `TaskCancelled`.
+
+Cancelar uma tarefa não cancela automaticamente outras tarefas que ela esteja
+aguardando. Esperas obsoletas de timer, I/O, semáforo ou outra Task são
+invalidadas para impedir retomadas duplicadas.
+
+## Parar e encerrar o Loop
+
+O Loop é um singleton por processo, acessado por `Loop::get()`.
+
+### `stop()` é temporário
+
+`stop()` faz a chamada atual a `run()` retornar. O Loop permanece ativo e pode
+ser executado novamente. Tarefas, timers e callbacks pendentes são preservados:
+
+```php
+use Omegaalfa\Loop\Loop;
+
+$loop = Loop::get();
+$loop->defer(static fn() => $loop->stop());
+$loop->defer(static fn() => print "continua pendente\n");
+
+$loop->run(); // interrompe após o callback que solicitou stop
+$loop->run(); // continua o trabalho pendente
+```
+
+### `shutdown()` é definitivo
+
+`shutdown()` inicia encerramento terminal: descarta callbacks e timers
+pendentes, remove observadores de I/O e solicita cancelamento cooperativo das
+Tasks ativas. As Tasks podem executar `finally` e suspender para limpeza
+assíncrona. Depois que todas terminarem, o Loop passa a `shut_down` e não pode
+ser executado novamente.
+
+```php
+$loop = Loop::get();
+$loop->shutdown();
+```
+
+Chamadas repetidas a `shutdown()` não têm efeito adicional. Chamadas posteriores
+a `run()`, criação de Tasks, `defer()` ou agendamento público com `after()` são
+rejeitadas. O Loop não fecha streams externos.
+
+Se `shutdown()` for chamado de dentro de uma Task, callback ou timer, ele inicia
+o encerramento e a execução atual retorna normalmente ao Loop, que conduz a
+limpeza. Não há encerramento forçado nem prazo máximo: código síncrono bloqueante,
+uma Task que captura cancelamento ou uma limpeza que nunca termina pode atrasar
+ou impedir o encerramento.
+
+O estado pode ser consultado com `Loop::getState()`: `active`, `shutting_down`
+ou `shut_down`.
+
+Não há dependência obrigatória de `pcntl`. Integração com sinais do sistema
+operacional não faz parte do núcleo; use controle programático do ciclo de vida.
+
+## Estados
+
+### Estados da Task
+
+| Estado | Significado |
+|---|---|
+| `queued` | criada e aguardando início |
+| `running` | executando em sua Fiber |
+| `suspended` | aguardando timer, I/O, outra Task, semáforo ou `pause()` |
+| `completed` | callback terminou normalmente |
+| `failed` | callback terminou com exceção não capturada |
+| `cancelled` | `TaskCancelled` saiu do callback |
+
+Os três últimos estados são terminais. Uma tarefa que captura `TaskCancelled`
+pode terminar normalmente e ficar `completed`.
+
+### Estados do Loop
+
+```text
+active --shutdown()--> shutting_down --limpeza concluída--> shut_down
+  |
+  +--stop()--> active (run retorna; uma chamada futura a run() pode continuar)
+```
+
+## Callbacks e fairness
+
+Callbacks comuns podem ser adicionados com `Loop::defer(Closure $callback)`.
+Eles são executados em FIFO e não rodam automaticamente dentro de Fibers. Use
+Tasks para trabalho que precise suspender.
+
+```php
+use Omegaalfa\Loop\Loop;
+
+$loop = Loop::get();
+$loop->defer(static fn() => print "executado pelo Loop\n");
+$loop->run();
+```
+
+Para evitar que uma fila permanentemente ocupada impeça o progresso de timers
+ou I/O, o escalonador processa orçamentos por ciclo: no máximo 256 callbacks,
+256 timers e 256 eventos de I/O em cada etapa correspondente. Esses orçamentos
+são parte da política interna de fairness e não configuráveis pela API pública.
+Eles não limitam a quantidade total que a aplicação pode enfileirar.
+
+Fairness também não é backpressure. Para limitar operações ativas, use
+`Semaphore`; para limitar memória, controle quantas Tasks sua aplicação cria.
+
+## Streams, drivers e portabilidade
+
+O driver padrão é `StreamSelectDriver`, baseado em `stream_select()`. Streams
+devem ser recursos válidos e normalmente configurados como não bloqueantes.
+Streams fechados durante uma espera geram `StreamClosedException`. Falhas reais
+do seletor geram `StreamSelectException`; interrupções reconhecidas fazem o
+Loop recalcular o próximo prazo.
+
+O Loop remove seus registros, mas não fecha streams que pertencem à aplicação.
+Cabe ao código que abriu o stream fechá-lo em um bloco `finally` ou após o uso.
+
+`stream_select()` tem limites que dependem da versão/build do PHP e do sistema
+operacional. Em POSIX, descritores podem estar sujeitos a `FD_SETSIZE`; no
+Windows há diferenças em pipes de `proc_open()` e `STDIN`. Nem todo wrapper de
+stream pode ser selecionado. O driver padrão é adequado a cargas moderadas e
+não oferece as mesmas características de escala de `epoll`/`kqueue`.
+
+O contrato `IoDriver` isola a multiplexação. Um driver pode ser fornecido na
+primeira inicialização do singleton:
+
+```php
+use Omegaalfa\Loop\IoDriver;
+use Omegaalfa\Loop\Loop;
+
+// $driver deve implementar o contrato IoDriver.
+$loop = Loop::get($driver);
+```
+
+Depois que o singleton foi criado, não é possível trocar seu driver. Tarefas e
+seus contratos não dependem do driver escolhido.
+
+## O que o Loop não faz
+
+- Não executa código PHP em paralelo ou em múltiplas CPUs.
+- Não interrompe código síncrono bloqueante.
+- Não torna automaticamente streams ou funções de arquivo não bloqueantes.
+- Não oferece servidor TCP de alto nível, cliente HTTP, repetição de timers ou
+  watchers de arquivos nesta API.
+- Não impõe limite global às filas de callbacks, Tasks ou operações pendentes.
+- Não fecha recursos externos durante cancelamento ou shutdown.
+- Não instala handlers de sinais nem depende de `pcntl`.
+
+## Problemas comuns
+
+### “A tarefa foi criada, mas nada aconteceu”
+
+Criar uma Task apenas a agenda. O programa precisa executar o Loop: aguarde a
+Task com `await()`/`awaitAll()`, use a função `run()`, ou chame
+`Loop::get()->run()` diretamente.
+
+### “Recebi `Fiber::suspend()` fora de uma Fiber”
+
+`delay()`, `pause()`, `await()` de outra Task e as esperas de stream precisam
+ser executados dentro de uma Task. Um callback de `defer()`/`after()` não é
+uma Task. Crie uma Task a partir dele se precisar suspender:
+
+```php
+$loop->defer(static function (): void {
+    async(static function (): void {
+        delay(0.1);
+        fazerUmaEtapa();
+    });
 });
 ```
 
-**Solução:**
-Não aguarde circularmente. Reorganize o fluxo:
+### “O Loop parou depois de `stop()`”
 
-```php
-// ✅ Correto
-$c1 = spawn(fn() => "resultado 1");
-$c2 = spawn(fn() => await($c1));  // c2 depende de c1
+Isso é esperado: `stop()` interrompe somente a chamada atual a `run()`. Chame
+`run()` novamente para processar o que ficou pendente. Para encerramento
+terminal, use `shutdown()`.
 
-await($c1);
-await($c2);
+### “Meu timeout venceu mais tarde do que o número configurado”
+
+O timer marca o instante mais cedo em que a Task pode ser retomada. O Loop e o
+sistema operacional ainda precisam processar essa retomada. Carga alta ou
+código síncrono longo pode atrasá-la; timeout não é garantia de execução em
+tempo real.
+
+### “O stream está pronto, mas minha leitura não recebeu todos os bytes”
+
+Prontidão quer dizer que uma operação pode progredir, não que toda a mensagem
+chegou. Use streams não bloqueantes, mantenha um buffer e continue esperando
+quando ainda faltarem bytes. Para protocolos de rede, trate EOF e erros também.
+
+### “A aplicação falhou com uma LogicException no fim do Loop”
+
+Uma Task provavelmente falhou sem que alguém chamasse `await()` nela. Mantenha
+as referências às Tasks importantes e aguarde seus resultados, capturando as
+exceções esperadas. A `LogicException` de diagnóstico preserva a falha
+original como `getPrevious()`.
+
+### “O shutdown não termina”
+
+O encerramento é cooperativo. Uma Task pode capturar `TaskCancelled`, bloquear
+em código síncrono ou ficar esperando indefinidamente durante o `finally`.
+Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máximo.
+
+## API de referência
+
+### Funções auxiliares (`Omegaalfa\Loop`)
+
+| Função | O que faz |
+|---|---|
+| `async(callable $fn): Task` | cria e agenda uma Task |
+| `await(Task $task): mixed` | espera uma Task e devolve o resultado |
+| `awaitAll(Task ...$tasks): array` | espera várias Tasks na ordem recebida |
+| `run(callable $main): mixed` | cria a Task principal e devolve seu resultado |
+| `delay(float $seconds): void` | espera um timer dentro de uma Task |
+| `pause(): void` | cede a execução da Task atual |
+| `readable($stream): void` | espera leitura sem timeout dentro de uma Task |
+| `writable($stream): void` | espera escrita sem timeout dentro de uma Task |
+
+### `Loop`
+
+| Método | O que faz |
+|---|---|
+| `Loop::get(?IoDriver $driver = null): Loop` | obtém o singleton; driver só na primeira chamada |
+| `defer(Closure $callback): void` | agenda callback FIFO |
+| `after(float $seconds, Closure $callback): void` | agenda callback uma vez |
+| `pause(): void` | suspende a Task atual até ser escalonada novamente |
+| `sleep(float $seconds): void` | suspende a Task atual por timer |
+| `waitReadable($stream, float|int|null $timeout = null): void` | espera prontidão de leitura |
+| `waitWritable($stream, float|int|null $timeout = null): void` | espera prontidão de escrita |
+| `run(?Closure $stop = null): void` | executa até parar, terminar ou a condição retornar `true` |
+| `stop(): void` | interrompe a execução atual, preservando o Loop |
+| `shutdown(): void` | inicia encerramento terminal cooperativo |
+| `getState(): string` | retorna o estado do Loop |
+
+### `Task`
+
+| Método | O que faz |
+|---|---|
+| `new Task(callable $fn)` | cria e agenda uma Task |
+| `await(): mixed` | obtém resultado ou lança a exceção/cancelamento |
+| `cancel(): bool` | solicita cancelamento cooperativo |
+| `getId(): int` | retorna o identificador |
+| `getState(): string` | retorna o estado |
+| `isDone(): bool` | informa se está em estado terminal |
+| `getError(): ?Throwable` | consulta a exceção terminal, se houver |
+
+### `Semaphore`
+
+| Método/propriedade | O que faz |
+|---|---|
+| `new Semaphore(int $capacity)` | cria limitador com capacidade positiva |
+| `withPermit(callable $operation): mixed` | executa operação dentro de uma vaga |
+| `close(): void` | fecha e falha aguardantes |
+| `getActiveCount(): int` | consulta operações com vaga |
+| `getWaitingCount(): int` | consulta aguardantes |
+| `isClosed(): bool` | informa se foi fechado |
+| `capacity: int` | capacidade configurada, somente leitura |
+
+### `BoundedChannel`
+
+| Método/propriedade | O que faz |
+|---|---|
+| `new BoundedChannel(int $capacity)` | cria um buffer FIFO de capacidade positiva |
+| `send(mixed $value): void` | envia, suspendendo o produtor se o buffer estiver cheio |
+| `receive(): mixed` | recebe a mensagem mais antiga, suspendendo se estiver vazio |
+| `close(): void` | rejeita envios futuros e permite drenar mensagens aceitas |
+| `getQueueDepth(): int` | consulta mensagens atualmente no buffer |
+| `getPeakQueueDepth(): int` | consulta a maior profundidade do buffer observada |
+| `getWaitingSenders(): int` | consulta produtores bloqueados |
+| `getWaitingReceivers(): int` | consulta consumidores bloqueados |
+| `isClosed(): bool` | informa se o canal foi fechado |
+| `capacity: int` | capacidade configurada, somente leitura |
+
+## Testes e benchmarks
+
+Execute a regressão com:
+
+```sh
+composer test
 ```
 
----
+Os benchmarks ficam em [`benchmarks/README.md`](benchmarks/README.md). Eles
+executam processos isolados, verificam o total concluído e registram resultados
+brutos e relatórios Markdown. Medições dependem do PHP, do sistema operacional,
+do hardware e da carga; não trate números de outra máquina como garantia de
+desempenho.
 
-## Comparação
+## Documentação complementar
 
-### Loop vs FiberEventLoop
-
-| Aspecto | Loop | FiberEventLoop |
-|---------|------|---|
-| **Foco** | Corrotinas puras | I/O assíncrono |
-| **Spawning** | 137K/s 🏆 | N/A |
-| **Suspensão** | 167K/s 🏆 | N/A |
-| **awaitAll** | ✅ Sim | ❌ Não |
-| **TCP/HTTP** | ❌ Manual | ✅ Nativo 1.5K/s 🏆 |
-| **Timers** | ❌ Manual | ✅ Nativo 50K/s 🏆 |
-| **Event Loop** | ❌ Não | ✅ Sim |
-| **Callbacks** | finally() | N/A |
-| **Uso** | CPU tasks | I/O tasks |
-
-**Conclusão:** São complementares! Use Loop para **processamento paralelo**, FiberEventLoop para **I/O assíncrono**.
-
----
-
-## Contribuindo
-
-1. Fork o repositório
-2. Crie uma branch (`git checkout -b feature/nova-feature`)
-3. Commit suas mudanças (`git commit -m 'Add: nova feature'`)
-4. Push (`git push origin feature/nova-feature`)
-5. Abra um PR
-
----
-
-## Licença
-
-MIT License - veja [LICENSE](LICENSE)
-
----
-
-## 📞 Suporte
-
-- 🐛 Issues: [GitHub Issues](https://github.com/omegaalfa/loop/issues)
-- 📖 Docs: [PHP Fibers](https://www.php.net/manual/en/language.fibers.php)
-- 📚 Guias: Veja `AWAITALL_GUIDE.md`, `MIGRATION.md`, `IMPLEMENTATION_SUMMARY.md`
-
-Feito com ❤️ por [OmegaAlfa](https://github.com/omegaalfa)
-
-⭐ Se este projeto foi útil, considere dar uma estrela!
+- [Cancelamento cooperativo](CANCELLATION.md)
+- [Shutdown](SHUTDOWN.md)
+- [Timeouts de I/O](IO_TIMEOUTS.md)
+- [Contrato e limites de drivers de I/O](IO_DRIVERS.md)
+- [Fairness do escalonador](SCHEDULING.md)
+- [Semáforo e backpressure](SEMAPHORE.md)
+- [Canal limitado e backpressure real](BOUNDED_CHANNEL.md)

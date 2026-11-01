@@ -4,211 +4,660 @@ declare(strict_types=1);
 
 namespace Omegaalfa\Loop;
 
+use Closure;
 use Fiber;
-use Omegaalfa\Loop\traits\StreamManagerTrait;
+use LogicException;
+use SplQueue;
+use SplObjectStorage;
+use WeakMap;
 use Throwable;
 
-class Loop
+final class Loop
 {
-    use StreamManagerTrait;
+    private const CALLBACKS_PER_TICK = 256;
+    private const TIMERS_PER_TICK = 256;
+    private const IO_EVENTS_PER_TICK = 256;
 
-    /** @var array<string, Fiber> */
-    protected array $callables = [];
+    public const ACTIVE = 'active';
+    public const SHUTTING_DOWN = 'shutting_down';
+    public const SHUT_DOWN = 'shut_down';
 
-    /** @var array<string, string> */
-    protected array $errors = [];
+    private static ?self $instance = null;
+    /** @var SplQueue<Closure> */
+    private SplQueue $ready;
+    private Timer $timers;
+    private int $timerSeq = 0;
+    /** @var array<int, WaitHandle> */
+    private array $readers = [];
+    /** @var array<int, WaitHandle> */
+    private array $writers = [];
+    private IoDriver $ioDriver;
+    private int $watchGeneration = 0;
+    /** @var list<IoEvent> */
+    private array $pendingIoEvents = [];
+    private int $pendingIoOffset = 0;
+    private bool $stopRequested = false;
+    private bool $running = false;
+    private string $state = self::ACTIVE;
+    /** @var SplObjectStorage<Task, null> */
+    private SplObjectStorage $tasks;
+    /** @var WeakMap<Fiber<null, mixed, void, mixed>, Task> */
+    private WeakMap $fiberTasks;
+    /** @var WeakMap<Fiber<null, mixed, void, mixed>, WaitHandle> */
+    private WeakMap $fiberWaits;
+    /** @var array<int, array{Task, Throwable}> */
+    private array $unobservedErrors = [];
 
-    /**
-     * @var bool
-     */
-    protected bool $canFork = false;
-
-    /**
-     * @var ProcessManager|null
-     */
-    protected static ?ProcessManager $processManager = null;
-
-
-    /**
-     * @param bool $pntcl
-     */
-    public function __construct(bool $pntcl = false)
+    public static function get(?IoDriver $driver = null): self
     {
-        $this->canFork = function_exists('pcntl_fork');
-        if ($this->canFork && !self::$processManager && $pntcl) {
-            self::$processManager = new ProcessManager();
+        if (self::$instance === null) {
+            self::$instance = new self($driver ?? new StreamSelectDriver());
+        } elseif ($driver !== null) {
+            throw new LogicException('The event loop driver is already configured.');
         }
+        return self::$instance;
+    }
+
+    private function __construct(IoDriver $driver)
+    {
+        $this->ioDriver = $driver;
+        $this->ready = new SplQueue();
+        $this->timers = new Timer();
+        $this->tasks = new SplObjectStorage();
+        $this->fiberTasks = new WeakMap();
+        $this->fiberWaits = new WeakMap();
+    }
+
+    public function defer(Closure $callback): void
+    {
+        $this->assertActive('defer callbacks');
+        $this->enqueueInternal($callback);
     }
 
     /**
-     * @param callable $callable
-     * @param float|null $timeout
-     * @return string
+     * @internal Register a task-owned Fiber for lifecycle diagnostics.
+     * @param Fiber<null, mixed, void, mixed> $fiber
      */
-    public function defer(callable $callable, ?float $timeout = null): string
+    public function registerTask(Task $task, Fiber $fiber): void
     {
-        $id = uniqid('defer_', true);
+        $this->assertActive('create tasks');
+        $this->tasks->offsetSet($task, null);
+        $this->fiberTasks[$fiber] = $task;
+    }
 
-        if ($this->canFork && self::$processManager) {
-            self::$processManager->defer($id, $callable, $timeout);
-        } else {
-            $fiber = new Fiber($callable);
-            $this->callables[$id] = $fiber;
-        }
-
-        return $id;
+    /** @internal */
+    public function startTask(Task $task): void
+    {
+        $this->enqueueInternal(static fn() => $task->start());
     }
 
     /**
-     * @param float|int $intervalSeconds
-     * @param callable $callback
-     * @param int|null $number
-     * @return string
+     * @internal Resume only a suspended task Fiber.
+     * @param Fiber<null, mixed, void, mixed> $fiber
      */
-    public function repeat(float|int $intervalSeconds, callable $callback, int|null $number = null): string
+    public function resumeFiber(Fiber $fiber): void
     {
-        $id = uniqid('repeat_', true);
-        $fiber = new Fiber(function () use ($intervalSeconds, $callback, $number) {
-            $count = 0;
-            while (is_null($number) || $count < $number) {
-                $this->sleep($intervalSeconds);
-                $callback();
-                $count++;
+        $task = $this->fiberTasks[$fiber] ?? null;
+        if ($task === null) {
+            throw new LogicException('Cannot resume a Fiber not owned by an active task.');
+        }
+        $task->resume();
+    }
+
+    /** @internal */
+    public function taskCompleted(Task $task, ?Throwable $error): void
+    {
+        $this->tasks->offsetUnset($task);
+        unset($this->fiberTasks[$task->getFiber()]);
+        if ($error !== null) {
+            $this->unobservedErrors[$task->getId()] = [$task, $error];
+        }
+    }
+
+    /** @internal */
+    public function taskObserved(Task $task): void
+    {
+        unset($this->unobservedErrors[$task->getId()]);
+    }
+
+    /** @internal Cancel the current suspension without resuming stale callbacks. */
+    public function cancelTask(Task $task): void
+    {
+        $handle = $this->fiberWaits[$task->getFiber()] ?? null;
+        if ($handle !== null && $handle->active) {
+            $this->removeWaitHandle($handle);
+        }
+        $this->enqueueInternal(static fn() => $task->deliverCancellation());
+    }
+
+    /** @internal A task awaiting another task is suspended at this checkpoint. */
+    public function suspendOnTask(Task $target): void
+    {
+        $fiber = $this->currentFiber();
+        $owner = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by a task.');
+        $owner->throwIfCancellationRequested();
+        $handle = new WaitHandle($owner, $fiber, 'await');
+        $handle->awaitedTask = $target;
+        $this->fiberWaits[$fiber] = $handle;
+        $target->addWaiter($handle);
+        Fiber::suspend();
+    }
+
+    /** @internal Resume a task only if this exact wait is still active. */
+    public function wake(WaitHandle $handle): void
+    {
+        if (!$handle->active) {
+            return;
+        }
+        if ($handle->semaphoreGranted && $handle->semaphore !== null) {
+            $handle->semaphore->consumeGrant($handle);
+        }
+        if ($handle->channelWaiter !== null) {
+            $handle->channelWaiter->channel->consumeWaiter($handle->channelWaiter);
+        }
+        $this->removeWaitHandle($handle);
+        $handle->task->resume();
+    }
+
+    /** @internal Queue a wait resumption to avoid nested Fiber execution. */
+    public function scheduleWake(WaitHandle $handle): void
+    {
+        $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+    }
+
+    /** @internal Deliver an error to a suspended wait through the ready queue. */
+    public function failWait(WaitHandle $handle, Throwable $error): void
+    {
+        $this->enqueueInternal(static function () use ($handle, $error): void {
+            $loop = Loop::get();
+            if (!$handle->active) {
+                return;
             }
+            $loop->removeWaitHandle($handle);
+            $handle->task->throwFromWait($error);
         });
-        $this->callables[$id] = $fiber;
-        return $id;
     }
 
-    /**
-     * @param float|int $seconds
-     * @param callable $callback
-     * @return string
-     */
-    public function addTimer(float|int $seconds, callable $callback): string
+    /** @internal Suspend the current task until a semaphore transfers it a slot. */
+    public function suspendOnSemaphore(Semaphore $semaphore): void
     {
-        $id = uniqid('timer_', true);
-        $fiber = new Fiber(function () use ($seconds, $callback) {
-            $this->sleep($seconds);
-            $callback();
-        });
-        $this->callables[$id] = $fiber;
-        return $id;
+        $fiber = $this->currentFiber();
+        $owner = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by a task.');
+        $owner->throwIfCancellationRequested();
+        $handle = new WaitHandle($owner, $fiber, 'semaphore');
+        $handle->semaphore = $semaphore;
+        $this->fiberWaits[$fiber] = $handle;
+        try {
+            $semaphore->enqueue($handle);
+        } catch (Throwable $error) {
+            $this->removeWaitHandle($handle);
+            throw $error;
+        }
+        Fiber::suspend();
     }
 
-    /**
-     * @param string $id
-     * @return void
-     */
-    public function cancel(string $id): void
+    /** @internal Suspend the current task on a bounded channel operation. */
+    public function suspendOnChannel(BoundedChannel $channel, string $operation, mixed $value = null): mixed
     {
-        if (isset($this->callables[$id])) {
-            unset($this->callables[$id]);
+        $fiber = $this->currentFiber();
+        $owner = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by an active task.');
+        $owner->throwIfCancellationRequested();
+        if ($operation !== 'send' && $operation !== 'receive') {
+            throw new LogicException('Unknown bounded channel operation.');
         }
 
-        if ($this->canFork && self::$processManager) {
-            self::$processManager->cancel($id);
+        $handle = new WaitHandle($owner, $fiber, 'channel_' . $operation);
+        $waiter = new ChannelWaiter($channel, $operation, $handle, $operation === 'send' ? $value : null);
+        $handle->channelWaiter = $waiter;
+        $this->fiberWaits[$fiber] = $handle;
+        try {
+            $channel->enqueue($waiter);
+        } catch (Throwable $error) {
+            $this->removeWaitHandle($handle);
+            throw $error;
+        }
+
+        Fiber::suspend();
+        if ($operation === 'send') {
+            return null;
+        }
+        if (!$waiter->hasValue) {
+            throw new LogicException('A channel receive resumed without a reserved message.');
+        }
+        $received = $waiter->value;
+        $waiter->value = null;
+        $waiter->hasValue = false;
+        return $received;
+    }
+
+    /** @internal */
+    public function completeWaiters(Task $task): void
+    {
+        foreach ($task->takeWaiters() as $handle) {
+            $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
         }
     }
 
-    /**
-     * @return void
-     */
-    private function execCallables(): void
+    private function removeWaitHandle(WaitHandle $handle): void
     {
-        foreach ($this->callables as $id => $fiber) {
-            try {
-                $this->call($id, $fiber);
-            } catch (Throwable $exception) {
-                $this->errors[$id] = $exception->getMessage();
+        $handle->active = false;
+        unset($this->fiberWaits[$handle->fiber]);
+        if ($handle->timeoutEntry !== null) {
+            $this->timers->remove($handle->timeoutEntry);
+            $handle->timeoutEntry = null;
+        }
+        if ($handle->kind === 'read' && $handle->streamId !== null) {
+            $this->ioDriver->removeRead($handle->streamId, $handle->generation);
+            if (($this->readers[$handle->streamId] ?? null) === $handle) {
+                unset($this->readers[$handle->streamId]);
             }
-        }
-    }
-
-    /**
-     * @param string $id
-     * @param Fiber $fiber
-     * @return mixed
-     * @throws Throwable
-     */
-    protected function call(string $id, Fiber $fiber): mixed
-    {
-        if (!$fiber->isStarted()) {
-            return $fiber->start($id);
-        }
-
-        if (!$fiber->isTerminated()) {
-            try {
-                return $fiber->resume();
-            } catch (Throwable $exception) {
-                $this->errors[$id] = $exception->getMessage();
+        } elseif ($handle->kind === 'write' && $handle->streamId !== null) {
+            $this->ioDriver->removeWrite($handle->streamId, $handle->generation);
+            if (($this->writers[$handle->streamId] ?? null) === $handle) {
+                unset($this->writers[$handle->streamId]);
             }
-        }
-
-        unset($this->callables[$id]);
-        return $fiber->getReturn();
-    }
-
-    /**
-     * @param float|int $seconds
-     * @return void
-     * @throws Throwable
-     */
-    public function sleep(float|int $seconds): void
-    {
-        $stop = microtime(true) + $seconds;
-        while (microtime(true) < $stop) {
-            $this->next();
+        } elseif ($handle->kind === 'timer' && $handle->timerEntry !== null) {
+            $this->timers->remove($handle->timerEntry);
+            $handle->timerEntry = null;
+        } elseif ($handle->kind === 'await' && $handle->awaitedTask !== null) {
+            $handle->awaitedTask->removeWaiter($handle);
+        } elseif ($handle->kind === 'semaphore' && $handle->semaphore !== null) {
+            $handle->semaphore->removeWaiter($handle);
+        } elseif ($handle->channelWaiter !== null) {
+            $waiter = $handle->channelWaiter;
+            $waiter->channel->removeWaiter($waiter);
+            $handle->channelWaiter = null;
         }
     }
 
-    /**
-     * @param mixed|null $value
-     * @return mixed
-     * @throws Throwable
-     */
-    public function next(mixed $value = null): mixed
+    public function after(float $seconds, Closure $callback): void
     {
-        return Fiber::suspend($value);
+        $this->assertActive('schedule timers');
+        $this->insertTimer($seconds, $callback);
+    }
+
+    private function insertTimer(float $seconds, Closure $callback): TimerNode
+    {
+        $at = hrtime(true) + (int)($seconds * 1_000_000_000);
+        return $this->timers->schedule($at, $this->timerSeq++, $callback);
+    }
+
+    /** Suspend the current fiber and put it at the back of the ready queue. */
+    public function pause(): void
+    {
+        $this->suspendCurrent('pause');
+    }
+
+    public function sleep(float $seconds): void
+    {
+        $this->suspendCurrent('timer', null, $seconds);
     }
 
     /**
-     * @param callable $callback
-     * @param float|int $timeout
-     * @return string
+     * Suspend the current task until the stream is readable.
+     *
+     * @param resource $stream
+     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
+     * @throws IoTimeoutException When the optional deadline expires first.
+     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
      */
-    public function setTimeout(callable $callback, float|int $timeout): string
+    public function waitReadable($stream, float|int|null $timeout = null): void
     {
-        usleep((int)($timeout * 1000000));
-        return $this->defer($callback);
+        $this->assertCanWaitForIo();
+        $timeout = $this->normalizeIoTimeout($timeout);
+        $id = (int)$stream;
+        isset($this->readers[$id]) && throw new LogicException('Another task already waits on this stream.');
+        $this->suspendCurrent('read', $stream, $timeout);
     }
 
+    /**
+     * Suspend the current task until the stream is writable.
+     *
+     * @param resource $stream
+     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
+     * @throws IoTimeoutException When the optional deadline expires first.
+     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
+     */
+    public function waitWritable($stream, float|int|null $timeout = null): void
+    {
+        $this->assertCanWaitForIo();
+        $timeout = $this->normalizeIoTimeout($timeout);
+        $id = (int)$stream;
+        isset($this->writers[$id]) && throw new LogicException('Another task already waits on this stream.');
+        $this->suspendCurrent('write', $stream, $timeout);
+    }
+
+    private function normalizeIoTimeout(float|int|null $timeout): ?float
+    {
+        if ($timeout === null) {
+            return null;
+        }
+
+        $seconds = (float)$timeout;
+        if (!is_finite($seconds)) {
+            throw new \InvalidArgumentException('I/O timeout must be a finite number.');
+        }
+        if ($seconds < 0.0) {
+            throw new \InvalidArgumentException('I/O timeout must be greater than or equal to zero.');
+        }
+        if ($seconds >= (PHP_INT_MAX - hrtime(true)) / 1_000_000_000) {
+            throw new \InvalidArgumentException('I/O timeout exceeds the supported monotonic timer range.');
+        }
+
+        return $seconds;
+    }
+
+    private function suspendCurrent(string $kind, mixed $stream = null, float|int|null $seconds = null): void
+    {
+        $fiber = $this->currentFiber();
+        $task = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by a task.');
+        $task->throwIfCancellationRequested();
+        $streamId = $stream === null ? null : (int)$stream;
+        $handle = new WaitHandle($task, $fiber, $kind, $streamId, ++$this->watchGeneration);
+        $this->fiberWaits[$fiber] = $handle;
+
+        try {
+            if ($kind === 'timer') {
+                $handle->timerEntry = $this->insertTimer($seconds ?? 0.0, static fn() => Loop::get()->wake($handle));
+            } elseif ($kind === 'read') {
+                $this->ioDriver->registerRead($streamId, $handle->generation, $stream);
+                $this->readers[$streamId] = $handle;
+                if ($seconds !== null) {
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                }
+            } elseif ($kind === 'write') {
+                $this->ioDriver->registerWrite($streamId, $handle->generation, $stream);
+                $this->writers[$streamId] = $handle;
+                if ($seconds !== null) {
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                }
+            } elseif ($kind === 'pause') {
+                $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+            }
+        } catch (Throwable $error) {
+            $this->removeWaitHandle($handle);
+            throw $error;
+        }
+
+        Fiber::suspend();
+    }
+
+    /** @internal Complete an I/O wait with its timeout, if it is still current. */
+    private function timeoutIoWait(WaitHandle $handle): void
+    {
+        if (!$handle->active) {
+            return;
+        }
+
+        $operation = $handle->kind === 'read' ? 'readability' : 'writability';
+        $this->removeWaitHandle($handle);
+        $handle->task->throwFromWait(new IoTimeoutException(
+            "Timed out waiting for stream {$handle->streamId} to become {$operation}."
+        ));
+    }
+
+    /** Request that the active run() call return after the current callback. */
+    public function stop(): void
+    {
+        $this->stopRequested = true;
+    }
+
+    /** Begin terminal cooperative shutdown; outside run(), drive cleanup to completion. */
+    public function shutdown(): void
+    {
+        if ($this->state === self::SHUT_DOWN) {
+            return;
+        }
+
+        if ($this->state === self::ACTIVE) {
+            $this->beginShutdown();
+        }
+
+        if (!$this->running) {
+            $this->run();
+        }
+    }
+
+    public function getState(): string
+    {
+        return $this->state;
+    }
+
+    private function beginShutdown(): void
+    {
+        $this->state = self::SHUTTING_DOWN;
+        $this->stopRequested = false;
+        $this->clearQueue();
+        $this->timers->clear();
+
+        $tasks = [];
+        foreach ($this->tasks as $task) {
+            $tasks[] = $task;
+        }
+        foreach ($tasks as $task) {
+            $task->cancel();
+        }
+
+        // Drop the driver's references without closing user-owned resources.
+        $this->ioDriver->clear();
+        $this->readers = [];
+        $this->writers = [];
+        $this->clearPendingIoEvents();
+    }
+
+    private function finishShutdownIfIdle(): bool
+    {
+        if ($this->state !== self::SHUTTING_DOWN || $this->tasks->count() !== 0) {
+            return false;
+        }
+
+        $this->clearQueue();
+        $this->timers->clear();
+        $this->readers = [];
+        $this->writers = [];
+        $this->ioDriver->clear();
+        $this->clearPendingIoEvents();
+        $this->fiberWaits = new WeakMap();
+        $this->state = self::SHUT_DOWN;
+        return true;
+    }
+
+    private function clearQueue(): void
+    {
+        while (!$this->ready->isEmpty()) {
+            $this->ready->dequeue();
+        }
+    }
+
+    private function clearPendingIoEvents(): void
+    {
+        $this->pendingIoEvents = [];
+        $this->pendingIoOffset = 0;
+    }
+
+    private function enqueueInternal(Closure $callback): void
+    {
+        $this->ready->enqueue($callback);
+    }
+
+    private function assertActive(string $operation): void
+    {
+        if ($this->state !== self::ACTIVE) {
+            throw new LogicException("Cannot {$operation}: the event loop is {$this->state}.");
+        }
+    }
+
+    private function assertCanWaitForIo(): void
+    {
+        $fiber = $this->currentFiber();
+        $task = $this->fiberTasks[$fiber] ?? null;
+        $task?->throwIfCancellationRequested();
+        if ($this->state === self::ACTIVE) {
+            return;
+        }
+        if ($this->state === self::SHUTTING_DOWN && $task?->isCancellationCleanup()) {
+            return;
+        }
+        $this->assertActive('register I/O waits');
+    }
 
     /**
-     * @return void
+     * Run until $stop returns true, or until nothing is left to wait for.
+     *
+     * @phpstan-impure
      */
-    public function run(): void
+    public function run(?Closure $stop = null): void
     {
-        while (self::$processManager?->hasPending()) {
-            $this->execCallables();
-            if ($this->canFork && self::$processManager) {
-                self::$processManager->tick();
-                if (!self::$processManager->hasPending()) {
-                    break;
+        if ($this->state === self::SHUT_DOWN) {
+            throw new LogicException('Cannot run an event loop after shutdown.');
+        }
+        if ($this->running) {
+            throw new LogicException('The event loop is already running.');
+        }
+        $this->running = true;
+        $this->stopRequested = false;
+        try {
+            while (true) {
+                if ($this->finishShutdownIfIdle()) {
+                    $this->throwIfUnobservedErrors();
+                    return;
+                }
+                if ($this->stopRequested) {
+                    return;
+                }
+                if ($this->state !== self::SHUTTING_DOWN && $stop !== null && $stop()) {
+                    $this->throwIfUnobservedErrors();
+                    return;
+                }
+                $tickStop = $this->state === self::SHUTTING_DOWN ? null : $stop;
+                if (!$this->tick($tickStop)) {
+                    if ($this->finishShutdownIfIdle()) {
+                        $this->throwIfUnobservedErrors();
+                        return;
+                    }
+                    $this->throwIfUnobservedErrors();
+                    $this->throwIfSuspendedTasksAreStranded();
+                    return;
                 }
             }
+        } finally {
+            $this->running = false;
         }
+    }
 
-        while (!empty($this->callables)) {
-            $this->execCallables();
+    private function throwIfUnobservedErrors(): void
+    {
+        if ($this->unobservedErrors === []) {
+            return;
+        }
+        [, $error] = reset($this->unobservedErrors);
+        throw new LogicException('An asynchronous task failed and its error was not observed.', 0, $error);
+    }
+
+    private function throwIfSuspendedTasksAreStranded(): void
+    {
+        $stranded = [];
+        foreach ($this->tasks as $task) {
+            if ($task->getState() === Task::SUSPENDED) {
+                $stranded[] = '#' . $task->getId();
+            }
+        }
+        if ($stranded !== []) {
+            throw new LogicException('Deadlock: suspended task(s) have no stream or timer wake-up source: ' . implode(', ', $stranded));
         }
     }
 
     /**
-     * @return array
+     * @return bool false when the loop has nothing left to do
+     * @phpstan-impure
      */
-    public function getErrors(): array
+    private function tick(?Closure $stop): bool
     {
-        return array_merge($this->errors, self::$processManager?->getErrors() ?? []);
+        // Bound each work class independently so a continuously replenished
+        // callback, timer, or readiness queue cannot starve the other classes.
+        for ($n = 0; $n < self::CALLBACKS_PER_TICK && !$this->ready->isEmpty(); $n++) {
+            ($this->ready->dequeue())();
+            if ($this->stopRequested) {
+                return true;
+            }
+        }
+        $now = hrtime(true);
+        for ($n = 0; $n < self::TIMERS_PER_TICK; $n++) {
+            $nextTimer = $this->timers->peekNext();
+            if ($nextTimer === null || $nextTimer->at > $now) {
+                break;
+            }
+
+            $timer = $this->timers->extractNext();
+            $callback = $timer->callback;
+            $timer->callback = null;
+            if ($callback !== null) {
+                $callback();
+            }
+            if ($this->stopRequested) {
+                return true;
+            }
+        }
+        if ($stop !== null && $stop()) {
+            return true;
+        }
+
+        $this->dispatchPendingIoEvents();
+        if ($this->stopRequested || $this->pendingIoEvents !== []) {
+            return true;
+        }
+
+        $waitNs = null;
+        $now = hrtime(true);
+        $nextTimer = $this->timers->peekNext();
+        if (!$this->ready->isEmpty() || ($nextTimer !== null && $nextTimer->at <= $now)) {
+            $waitNs = 0;
+        } elseif ($nextTimer !== null) {
+            $waitNs = max(0, $nextTimer->at - hrtime(true));
+        }
+        if ($waitNs === null && !$this->readers && !$this->writers) {
+            return false;
+        }
+        // The driver may return a large ready set. Keep its FIFO order and
+        // dispatch it over bounded cycles instead of monopolizing this tick.
+        $this->pendingIoEvents = $this->ioDriver->wait($waitNs);
+        $this->pendingIoOffset = 0;
+        $this->dispatchPendingIoEvents();
+        return true;
+    }
+
+    private function dispatchPendingIoEvents(): void
+    {
+        $processed = 0;
+        while ($this->pendingIoOffset < count($this->pendingIoEvents) && $processed < self::IO_EVENTS_PER_TICK) {
+            $event = $this->pendingIoEvents[$this->pendingIoOffset++];
+            $processed++;
+            $handle = $event->operation === 'read'
+                ? ($this->readers[$event->streamId] ?? null)
+                : ($this->writers[$event->streamId] ?? null);
+            if ($handle === null || !$handle->active || $handle->generation !== $event->generation) {
+                continue;
+            }
+
+            if ($event->error !== null) {
+                $this->removeWaitHandle($handle);
+                $handle->task->throwFromWait($event->error);
+            } else {
+                $this->wake($handle);
+            }
+            if ($this->stopRequested) {
+                break;
+            }
+        }
+
+        if ($this->pendingIoOffset >= count($this->pendingIoEvents)) {
+            $this->clearPendingIoEvents();
+        }
+    }
+
+    /** @return Fiber<null, mixed, void, mixed> */
+    private function currentFiber(): Fiber
+    {
+        return Fiber::getCurrent() ?? throw new LogicException('This call must run inside a task.');
     }
 }
