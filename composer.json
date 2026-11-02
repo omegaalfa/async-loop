@@ -30,7 +30,7 @@
   "minimum-stability": "dev",
   "require-dev": {
     "phpunit/phpunit": "^11.5",
-    "infection/infection": "^0.29",
+    "infection/infection": "^0.35",
     "phpstan/phpstan": "^2.1",
     "react/event-loop": "3.x-dev",
     "amphp/amp": "3.x-dev",
