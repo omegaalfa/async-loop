@@ -35,7 +35,7 @@ function awaitAll(Task ...$tasks): array
 
     $group = null;
     $outcome = null;
-    $awaitingGroup = true;
+    $awaitingGroup = (object) ['value' => true];
     $group = async(static function () use ($tasks, &$group, &$outcome, &$awaitingGroup): void {
         $results = [];
         $errors = [];
@@ -60,7 +60,7 @@ function awaitAll(Task ...$tasks): array
             $results = [];
             $errors = [];
             $group = null;
-            if (!$awaitingGroup) {
+            if (!$awaitingGroup->value) {
                 $outcome = null;
             }
         }
@@ -69,7 +69,7 @@ function awaitAll(Task ...$tasks): array
     try {
         $group->await();
     } finally {
-        $awaitingGroup = false;
+        $awaitingGroup->value = false;
     }
 
     $completedOutcome = $outcome;

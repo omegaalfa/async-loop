@@ -40,8 +40,10 @@ até que ela termine ou chegue a um ponto de suspensão.
 
 ## Instalação
 
-O pacote requer PHP 8.1 ou superior e não exige dependências de runtime além
-do próprio PHP.
+O pacote requer PHP 8.1 ou superior e não exige extensões de runtime adicionais.
+No PHP 8.6, o Loop usa automaticamente a API nativa `Io\\Poll`, com seleção do
+backend eficiente da plataforma. Em versões/builds sem essa API, usa o
+`StreamSelectDriver` como fallback.
 
 ```sh
 composer require omegaalfa/async
@@ -300,9 +302,9 @@ pendentes do Loop.
 
 ## Esperar por I/O
 
-O driver padrão observa streams com `stream_select()`. As operações
-`waitReadable()` e `waitWritable()` suspendem a Task até o stream indicar
-prontidão:
+O driver padrão observa streams com a API nativa de polling do PHP 8.6. As
+operações `waitReadable()` e `waitWritable()` suspendem a Task até o stream
+indicar prontidão:
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -674,20 +676,28 @@ Fairness também não é backpressure. Para limitar operações ativas, use
 
 ## Streams, drivers e portabilidade
 
-O driver padrão é `StreamSelectDriver`, baseado em `stream_select()`. Streams
-devem ser recursos válidos e normalmente configurados como não bloqueantes.
+No PHP 8.6, o driver padrão é `PollDriver`, baseado na API `Io\\Poll`, que mantém
+watchers nativos persistentes e seleciona o backend apropriado da plataforma
+(por exemplo, `epoll` no Linux). Em versões anteriores, o Loop usa
+`StreamSelectDriver`. Streams devem ser recursos válidos e normalmente
+configurados como não bloqueantes.
 Streams fechados durante uma espera geram `StreamClosedException`. Falhas reais
-do seletor geram `StreamSelectException`; interrupções reconhecidas fazem o
-Loop recalcular o próximo prazo.
+do polling geram `StreamSelectException` por compatibilidade; interrupções
+reconhecidas fazem o Loop recalcular o próximo prazo.
 
 O Loop remove seus registros, mas não fecha streams que pertencem à aplicação.
 Cabe ao código que abriu o stream fechá-lo em um bloco `finally` ou após o uso.
 
-`stream_select()` tem limites que dependem da versão/build do PHP e do sistema
+O fallback `StreamSelectDriver` tem limites que dependem da versão/build do PHP e do sistema
 operacional. Em POSIX, descritores podem estar sujeitos a `FD_SETSIZE`; no
 Windows há diferenças em pipes de `proc_open()` e `STDIN`. Nem todo wrapper de
-stream pode ser selecionado. O driver padrão é adequado a cargas moderadas e
-não oferece as mesmas características de escala de `epoll`/`kqueue`.
+stream pode ser selecionado. Em cargas com muitos descritores, use o PHP 8.6
+para que o `PollDriver` evite esses limites. O teste de alta concorrência está
+em [`examples/high_concurrency_c10k.php`](examples/high_concurrency_c10k.php):
+
+```sh
+php examples/high_concurrency_c10k.php
+```
 
 O contrato `IoDriver` isola a multiplexação. Um driver pode ser fornecido na
 primeira inicialização do singleton:
@@ -848,6 +858,13 @@ Execute a regressão com:
 
 ```sh
 composer test
+```
+
+O teste de escalabilidade cria 600 conexões TCP e verifica o driver padrão acima
+do limite comum de `FD_SETSIZE`:
+
+```sh
+vendor/bin/phpunit --no-coverage tests/PollDriverScalabilityTest.php
 ```
 
 Os benchmarks ficam em [`benchmarks/README.md`](benchmarks/README.md). Eles
