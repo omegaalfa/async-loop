@@ -32,33 +32,20 @@ jobs:
           echo "Debug: Commit range $LAST_COMMIT..$CURRENT_COMMIT"
 
       - name: ✅ Check commit messages (Conventional Commits)
-        id: commit-check
         run: |
-          # Ignora merge commits e captura mensagens
-          COMMITS=$(git log --format='%s' "${LAST_COMMIT}..${CURRENT_COMMIT}" | grep -v '^Merge pull request')
+          # Ignora merge commits e captura as mensagens do intervalo.
+          COMMITS=$(git log --format='%s' "${LAST_COMMIT}..${CURRENT_COMMIT}" | grep -v '^Merge pull request' || true)
           echo "Debug: All commits in range:"
           echo "$COMMITS"
 
-          # Aceita tipos com ou sem (scope):
-          CONVENTIONAL_COMMITS=$(echo "$COMMITS" | grep -E '^(feat|fix|docs|style|refactor|test|build|perf|ci|chore|revert|wip)(\([^)]+\))?: ' || true)
-          echo "Debug: Conventional commits found:"
-          echo "$CONVENTIONAL_COMMITS"
-
-          # Exporta como output
-          echo "stdout<<EOF" >> $GITHUB_OUTPUT
-          echo "$CONVENTIONAL_COMMITS" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-      - name: 🕵️ Verify commit messages
-        run: |
-          echo "Debug: Commit check output: '${{ steps.commit-check.outputs.stdout }}'"
-          if [ -n "${{ steps.commit-check.outputs.stdout }}" ]; then
-            echo "✅ Commit messages are valid."
-          else
-            echo "❌ Some commit messages do not follow Conventional Commits specification."
-            git log --format='%s' "${LAST_COMMIT}..${CURRENT_COMMIT}"
+          # Aceita tipos com ou sem scope e com breaking marker opcional.
+          INVALID_COMMITS=$(printf '%s\n' "$COMMITS" | grep -Ev '^(feat|fix|docs|style|refactor|test|build|perf|ci|chore|revert|wip)(\([^)]+\))?!?: .+' || true)
+          if [ -n "$INVALID_COMMITS" ]; then
+            echo "❌ Invalid Conventional Commit messages:"
+            echo "$INVALID_COMMITS"
             exit 1
           fi
+          echo "✅ All commit messages are valid."
 
       - name: 🧰 Setup PHP
         uses: shivammathur/setup-php@v2
