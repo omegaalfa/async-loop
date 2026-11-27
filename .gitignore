@@ -9,7 +9,6 @@
 /vendor-benchmark/
 
 # Composer files
-composer.lock
 
 # Logs and cache
 *.log
@@ -58,7 +57,6 @@ infection.log
 infection-summary.log
 
 # Arquivos de lock de outros gerenciadores (se houver)
-./composer.lock
 package-lock.json
 yarn.lock
 
