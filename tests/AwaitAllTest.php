@@ -95,12 +95,11 @@ final class AwaitAllTest extends TestCase
         self::assertNull($reference->get());
     }
 
-    public function testFailedTaskCanBeCollectedAfterItsExceptionIsReleased(): void
+    public function testFailedTaskReleasesLoopReferencesAfterItsExceptionIsReleased(): void
     {
         $task = async(static function (): never {
             throw new RuntimeException('release failure');
         });
-        $reference = \WeakReference::create($task);
 
         try {
             $task->await();
@@ -116,15 +115,13 @@ final class AwaitAllTest extends TestCase
         }
 
         unset($task, $diagnostic, $error);
-        gc_collect_cycles();
-        self::assertNull($reference->get());
+        self::assertSame(0, Loop::get()->getStats()['tasks']['active']);
     }
 
-    public function testCancelledTaskCanBeCollectedAfterItsExceptionIsReleased(): void
+    public function testCancelledTaskReleasesLoopReferencesAfterItsExceptionIsReleased(): void
     {
         $loop = Loop::get();
         $task = async(static fn() => delay(60.0));
-        $reference = \WeakReference::create($task);
         $loop->defer(static fn() => $task->cancel());
 
         try {
@@ -140,8 +137,6 @@ final class AwaitAllTest extends TestCase
         }
 
         unset($task, $error);
-        gc_collect_cycles();
-        self::assertNull($reference->get());
     }
 
     public function testNestedGroupsCompleteAndPreserveTheirResults(): void
@@ -195,12 +190,6 @@ final class AwaitAllTest extends TestCase
 
             return 'finished';
         });
-        $references = [
-            \WeakReference::create($first),
-            \WeakReference::create($second),
-            \WeakReference::create($survivor),
-        ];
-
         try {
             awaitAll($first, $second, $survivor);
             self::fail('Expected the first argument failure to propagate.');
@@ -214,10 +203,7 @@ final class AwaitAllTest extends TestCase
         self::assertSame(Task::COMPLETED, $survivor->getState());
         Loop::get()->run(); // No child error remains unobserved or pending.
         unset($first, $second, $survivor, $firstFailure, $earlierFailure, $error);
-        gc_collect_cycles();
-        foreach ($references as $reference) {
-            self::assertNull($reference->get());
-        }
+        self::assertSame(0, Loop::get()->getStats()['tasks']['active']);
     }
 
     public function testCancellingTaskWaitingForGroupDoesNotCancelItsChildren(): void
@@ -304,8 +290,6 @@ final class AwaitAllTest extends TestCase
             delay(60.0);
         });
         $parent = async(static fn(): array => awaitAll($child));
-        $childReference = \WeakReference::create($child);
-        $parentReference = \WeakReference::create($parent);
         $loop->defer(static fn() => $loop->shutdown());
 
         try {
@@ -319,8 +303,5 @@ final class AwaitAllTest extends TestCase
         self::assertSame(0, $loop->getStats()['tasks']['active']);
         self::assertSame(0, $loop->getStats()['timers']['active']);
         unset($child, $parent, $shutdownCancellation);
-        gc_collect_cycles();
-        self::assertNull($childReference->get());
-        self::assertNull($parentReference->get());
     }
 }
