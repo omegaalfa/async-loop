@@ -54,16 +54,6 @@ final class Loop
     /** @var array<int, array{Task, Throwable}> */
     private array $unobservedErrors = [];
 
-    public static function get(?IoDriver $driver = null): self
-    {
-        if (self::$instance === null) {
-            self::$instance = new self($driver ?? (PollDriver::isAvailable() ? new PollDriver() : new StreamSelectDriver()));
-        } elseif ($driver !== null) {
-            throw new LogicException('The event loop driver is already configured.');
-        }
-        return self::$instance;
-    }
-
     private function __construct(IoDriver $driver)
     {
         $this->ioDriver = $driver;
@@ -72,6 +62,15 @@ final class Loop
         $this->tasks = new SplObjectStorage();
         $this->fiberTasks = new WeakMap();
         $this->fiberWaits = new WeakMap();
+    }
+
+    public static function get(?IoDriver $driver = null): self
+    {
+        if (self::$instance !== null) {
+            $driver === null || throw new LogicException('The event loop driver is already configured.');
+            return self::$instance;
+        }
+        return self::$instance = new self($driver ?? (PollDriver::isAvailable() ? new PollDriver() : new StreamSelectDriver()));
     }
 
     public function defer(Closure $callback): void
@@ -332,7 +331,7 @@ final class Loop
 
     public function sleep(float $seconds): void
     {
-        $this->suspendCurrent('timer', null, $seconds);
+        $this->suspendCurrent('timer', null, $this->normalizeIoTimeout($seconds));
     }
 
     /**

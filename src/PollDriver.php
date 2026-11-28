@@ -27,6 +27,9 @@ final class PollDriver implements IoDriver
     /** @var array<int, PollWatch> */
     private array $watches = [];
 
+    /** Reused for the very common non-blocking poll path. */
+    private static ?Duration $zeroTimeout = null;
+
     public function __construct(
         private readonly Context $context = new Context(),
     ) {}
@@ -73,7 +76,7 @@ final class PollDriver implements IoDriver
 
         try {
             $ready = $this->context->wait(
-                $timeoutNs === null ? null : Duration::fromNanoseconds(clamp($timeoutNs, 0, self::MAX_TIMEOUT_NS)),
+                $this->durationFor($timeoutNs),
             );
         } catch (PollException $error) {
             throw new StreamSelectException('Io\\Poll wait failed: ' . $error->getMessage(), 0, $error);
@@ -92,6 +95,19 @@ final class PollDriver implements IoDriver
         }
 
         return $events;
+    }
+
+    private static function durationFor(?int $timeoutNs): ?Duration
+    {
+        if ($timeoutNs === null) {
+            return null;
+        }
+
+        if ($timeoutNs === 0) {
+            return self::$zeroTimeout ??= Duration::fromNanoseconds(0);
+        }
+
+        return Duration::fromNanoseconds(clamp($timeoutNs, 0, self::MAX_TIMEOUT_NS));
     }
 
     public function clear(): void
