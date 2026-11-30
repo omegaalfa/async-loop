@@ -49,6 +49,9 @@ backend eficiente da plataforma. Em versões/builds sem essa API, usa o
 composer require omegaalfa/async-loop
 ```
 
+Página do pacote: [Packagist](https://packagist.org/packages/omegaalfa/async-loop).
+Após a publicação, o comando acima instala a versão estável mais recente.
+
 Em um checkout do repositório:
 
 ```sh
@@ -66,6 +69,13 @@ require __DIR__ . '/vendor/autoload.php';
 As funções auxiliares estão no namespace `Omegaalfa\Loop`. As classes públicas
 principais são `Loop`, `Task`, `Semaphore` e `BoundedChannel`, também nesse
 namespace.
+
+### Prontidão para produção
+
+O pacote não possui dependências obrigatórias além do PHP `^8.1`. No PHP 8.6,
+usa automaticamente `Io\Poll`; no PHP 8.1–8.5, usa `StreamSelectDriver` como
+fallback. As dependências de PHPUnit, PHPStan, Infection e benchmarks são
+apenas de desenvolvimento e não são instaladas por consumidores em produção.
 
 ## Primeira execução
 
