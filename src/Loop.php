@@ -47,6 +47,12 @@ final class Loop
     private int $cancelledTasks = 0;
     private int $failedTasks = 0;
     private int $cycles = 0;
+    private int $ticks = 0;
+    private int $ioWaits = 0;
+    private int $ioEvents = 0;
+    private int $contextSwitches = 0;
+    private bool $detailedTelemetry = false;
+    private int $pollTimeNs = 0;
     /** @var WeakMap<Fiber<null, mixed, void, mixed>, Task> */
     private WeakMap $fiberTasks;
     /** @var WeakMap<Fiber<null, mixed, void, mixed>, WaitHandle> */
@@ -464,6 +470,20 @@ final class Loop
         return $this->state;
     }
 
+    /** Enable optional monotonic timing for driver waits. */
+    public function enableDetailedTelemetry(bool $enabled = true): self
+    {
+        $this->detailedTelemetry = $enabled;
+
+        return $this;
+    }
+
+    /** @internal Count one real Fiber start/resume transition. */
+    public function recordContextSwitch(): void
+    {
+        $this->contextSwitches++;
+    }
+
     /**
      * Return an O(1) snapshot of Loop counters and current queue/watch sizes.
      * The returned arrays contain scalar values only and do not expose internals.
@@ -477,7 +497,11 @@ final class Loop
      *   cycles: int,
      *   tasks_completed_total: int,
      *   tasks_cancelled_total: int,
-     *   tasks_failed_total: int
+     *   tasks_failed_total: int,
+     *   ticks: int,
+     *   io_waits: int,
+     *   io_events: int,
+     *   context_switches: int
      * }
      */
     public function getStats(): array
@@ -492,7 +516,7 @@ final class Loop
             $this->initializeTaskStateCounts();
         }
 
-        return [
+        $stats = [
             'state' => $this->state,
             'tasks' => [
                 'active' => $this->tasks->count(),
@@ -512,7 +536,17 @@ final class Loop
             'tasks_completed_total' => $this->completedTasks,
             'tasks_cancelled_total' => $this->cancelledTasks,
             'tasks_failed_total' => $this->failedTasks,
+            'ticks' => $this->ticks,
+            'io_waits' => $this->ioWaits,
+            'io_events' => $this->ioEvents,
+            'context_switches' => $this->contextSwitches,
         ];
+
+        if ($this->detailedTelemetry) {
+            $stats['poll_time_ns'] = $this->pollTimeNs;
+        }
+
+        return $stats;
     }
 
     /** @internal Initialize optional state counters only when metrics are enabled. */
@@ -674,6 +708,7 @@ final class Loop
     private function tick(?Closure $stop): bool
     {
         $this->cycles++;
+        $this->ticks++;
         // Bound each work class independently so a continuously replenished
         // callback, timer, or readiness queue cannot starve the other classes.
         for ($n = 0; $n < self::CALLBACKS_PER_TICK && !$this->ready->isEmpty(); $n++) {
@@ -721,7 +756,18 @@ final class Loop
         }
         // The driver may return a large ready set. Keep its FIFO order and
         // dispatch it over bounded cycles instead of monopolizing this tick.
-        $this->pendingIoEvents = $this->ioDriver->wait($waitNs);
+        $this->ioWaits++;
+        if ($this->detailedTelemetry) {
+            $startedAt = hrtime(true);
+            try {
+                $this->pendingIoEvents = $this->ioDriver->wait($waitNs);
+            } finally {
+                $this->pollTimeNs += hrtime(true) - $startedAt;
+            }
+        } else {
+            $this->pendingIoEvents = $this->ioDriver->wait($waitNs);
+        }
+        $this->ioEvents += count($this->pendingIoEvents);
         $this->pendingIoOffset = 0;
         $this->dispatchPendingIoEvents();
         return true;

@@ -69,6 +69,7 @@ final class Task
         }
 
         $this->setState(self::RUNNING);
+        Loop::get()->recordContextSwitch();
         $this->fiber->start();
         $this->markSuspendedIfNeeded();
     }
@@ -80,6 +81,7 @@ final class Task
         }
 
         $this->setState(self::RUNNING);
+        Loop::get()->recordContextSwitch();
         $this->fiber->resume();
         $this->markSuspendedIfNeeded();
     }

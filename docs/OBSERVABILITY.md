@@ -25,6 +25,10 @@ $channelStats = $channel->getStats();
 | `io.pending_events` | I/O events returned by the driver but not yet dispatched. |
 | `cycles` | Number of scheduler ticks entered since this Loop instance was created. |
 | `tasks_completed_total/cancelled_total/failed_total` | Cumulative terminal Task transitions since Loop creation. |
+| `ticks` | Total scheduler iterations. |
+| `io_waits` | Number of calls to the configured I/O driver. |
+| `io_events` | Number of events returned by the I/O driver. |
+| `context_switches` | Fiber `start()` and `resume()` transitions. |
 
 `tasks.active` is the sum of the three `by_state` counts. The first stats query
 scans the currently registered Tasks once to initialize these state counts;
@@ -56,6 +60,10 @@ Loop cycles; state transition tracking is disabled until the first snapshot.
 Calling `getStats()` adds a fixed number of array allocations and O(1) reads
 after initialization. It does not
 enable tracing or retain resources.
+
+Call `Loop::get()->enableDetailedTelemetry()` to add the optional
+`poll_time_ns` field, which accumulates monotonic time spent inside I/O driver
+waits. It is disabled by default to avoid extra `hrtime(true)` calls.
 
 ## Benchmarking overhead
 

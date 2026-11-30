@@ -1,6 +1,7 @@
 {
-  "name": "omegaalfa/async",
-  "description": "Modern PHP Async System with Coroutines, Fibers and Event Loop",
+  "name": "omegaalfa/async-loop",
+  "description": "Modern PHP async event loop with Fibers, timers, channels and native polling",
+  "homepage": "https://github.com/omegaalfa/async-loop",
   "license": "MIT",
   "keywords": [
     "async",

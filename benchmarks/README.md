@@ -1,6 +1,6 @@
 # Event loop benchmarks
 
-Comparative benchmark suite for Omegaalfa Loop, ReactPHP, Revolt, Amp and
+Comparative benchmark suite for Omegaalfa Async Loop, ReactPHP, Revolt, Amp and
 `omegaalfa/fiber-event-loop`.
 
 Run a small, fast trend check (3 measured rounds and six representative cases):

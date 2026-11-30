@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Omegaalfa\Loop\BoundedChannel;
+use Omegaalfa\Loop\IoDriver;
+use Omegaalfa\Loop\IoEvent;
 use Omegaalfa\Loop\IoTimeoutException;
 use Omegaalfa\Loop\Loop;
 use Omegaalfa\Loop\Semaphore;
@@ -144,6 +146,106 @@ final class LoopStatsTest extends TestCase
     public function testPendingIoEventsAreReportedAsRemainingNotAlreadyDispatched(): void
     {
         self::assertSame(0, Loop::get()->getStats()['io']['pending_events']);
+    }
+
+    public function testTelemetryCountsTicksIoAndFiberTransitionsWithoutDetailedTimingByDefault(): void
+    {
+        $loop = Loop::get(new class implements IoDriver {
+            private ?IoEvent $event = null;
+            private bool $returned = false;
+
+            public function registerRead(int $streamId, int $generation, $stream): void
+            {
+                $this->event = new IoEvent($streamId, $generation, 'read');
+            }
+
+            public function registerWrite(int $streamId, int $generation, $stream): void {}
+            public function removeRead(int $streamId, int $generation): void {}
+            public function removeWrite(int $streamId, int $generation): void {}
+
+            public function wait(?int $timeoutNs): array
+            {
+                if ($this->returned || $this->event === null) {
+                    return [];
+                }
+                $this->returned = true;
+
+                return [$this->event];
+            }
+
+            public function clear(): void {}
+        });
+
+        $initial = $loop->getStats();
+        self::assertSame(0, $initial['ticks']);
+        self::assertSame(0, $initial['io_waits']);
+        self::assertSame(0, $initial['io_events']);
+        self::assertSame(0, $initial['context_switches']);
+        self::assertArrayNotHasKey('poll_time_ns', $initial);
+
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($pair);
+        [$reader, $peer] = $pair;
+        $task = new Task(static function () use ($reader): void {
+            Loop::get()->waitReadable($reader);
+        });
+
+        $task->await();
+        $stats = $loop->getStats();
+
+        self::assertSame(1, $stats['io_waits']);
+        self::assertSame(1, $stats['io_events']);
+        self::assertSame(2, $stats['context_switches']);
+        self::assertSame(1, $stats['ticks']);
+        self::assertArrayNotHasKey('poll_time_ns', $stats);
+
+        fclose($reader);
+        fclose($peer);
+    }
+
+    public function testDetailedTelemetryExposesAccumulatedPollTime(): void
+    {
+        $loop = Loop::get(new class implements IoDriver {
+            private ?IoEvent $event = null;
+            private bool $returned = false;
+
+            public function registerRead(int $streamId, int $generation, $stream): void
+            {
+                $this->event = new IoEvent($streamId, $generation, 'read');
+            }
+
+            public function registerWrite(int $streamId, int $generation, $stream): void {}
+            public function removeRead(int $streamId, int $generation): void {}
+            public function removeWrite(int $streamId, int $generation): void {}
+
+            public function wait(?int $timeoutNs): array
+            {
+                if ($this->returned || $this->event === null) {
+                    return [];
+                }
+                $this->returned = true;
+
+                return [$this->event];
+            }
+
+            public function clear(): void {}
+        });
+        $loop->enableDetailedTelemetry();
+
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($pair);
+        [$reader, $peer] = $pair;
+        $task = new Task(static function () use ($reader): void {
+            Loop::get()->waitReadable($reader);
+        });
+        $task->await();
+        $stats = $loop->getStats();
+
+        self::assertArrayHasKey('poll_time_ns', $stats);
+        self::assertIsInt($stats['poll_time_ns']);
+        self::assertGreaterThanOrEqual(0, $stats['poll_time_ns']);
+        fclose($reader);
+        fclose($peer);
     }
 
     public function testSemaphoreStatsExposeCapacityActivityAndWaiters(): void

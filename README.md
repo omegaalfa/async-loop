@@ -1,4 +1,4 @@
-# Omegaalfa Loop
+# Omegaalfa Async Loop
 
 Um event loop cooperativo para PHP. Ele executa várias tarefas no mesmo
 processo usando Fibers e suspende cada tarefa quando ela espera por um timer,
@@ -46,7 +46,7 @@ backend eficiente da plataforma. Em versões/builds sem essa API, usa o
 `StreamSelectDriver` como fallback.
 
 ```sh
-composer require omegaalfa/async
+composer require omegaalfa/async-loop
 ```
 
 Em um checkout do repositório:
@@ -810,6 +810,21 @@ Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máxi
 | `shutdown(): void` | inicia encerramento terminal cooperativo |
 | `getState(): string` | retorna o estado do Loop |
 | `getStats(): array` | snapshot escalar de tarefas, filas, timers, I/O e totais |
+| `enableDetailedTelemetry(bool $enabled = true): Loop` | inclui o tempo acumulado dos waits de I/O em `poll_time_ns` |
+
+Além das métricas existentes, o snapshot de `getStats()` inclui `ticks`,
+`io_waits`, `io_events` e `context_switches`.
+Esses contadores são escalares e não criam objetos no ciclo do Loop. Para medir
+o tempo acumulado dentro do driver de I/O, habilite explicitamente a telemetria:
+
+```php
+$loop = Loop::get()->enableDetailedTelemetry();
+$loop->run();
+
+$pollTimeNs = $loop->getStats()['poll_time_ns'];
+```
+
+`poll_time_ns` só aparece quando a telemetria detalhada está habilitada.
 
 ### `Task`
 
