@@ -14,10 +14,11 @@ final class ChannelWaiter
 
     public function __construct(
         public readonly BoundedChannel $channel,
-        public readonly string $direction,
-        public ?WaitHandle $handle,
-        mixed $value = null,
-    ) {
+        public readonly string         $direction,
+        public ?WaitHandle             $handle,
+        mixed                          $value = null,
+    )
+    {
         $this->value = $value;
     }
 }

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        php: ["8.6"]
+        php: ["8.2", "8.3", "8.4", "8.5", "8.6"]
 
     name: ⚙️ Running test for PHP ${{ matrix.php }}
 
@@ -67,3 +67,42 @@ jobs:
 
       - name: ✅ Run PHPUnit tests
         run: ./vendor/bin/phpunit --testdox tests
+
+  php81-compatibility:
+    name: ⚙️ PHP 8.1 production compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v7
+
+      - name: 🧰 Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.1"
+
+      - name: 📥 Install production dependencies
+        run: composer install --no-dev --no-progress --prefer-dist --optimize-autoloader
+
+      - name: ✅ Smoke test public runtime
+        run: php -r 'require "vendor/autoload.php"; $loop = Omegaalfa\\Loop\\Loop::get(); $loop->defer(static fn () => $loop->stop()); $loop->run();'
+
+  quality:
+    name: 🔎 Static analysis and coding standards
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v7
+
+      - name: 🧰 Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.6"
+
+      - name: 📥 Install dependencies
+        run: composer install --no-progress --prefer-dist --optimize-autoloader
+
+      - name: ✅ PHPStan
+        run: composer quality:stan
+
+      - name: ✅ PHP-CS-Fixer
+        run: composer quality:cs

@@ -125,4 +125,27 @@ final class TaskCancellationTest extends TestCase
         stream_set_blocking($pair[1], false);
         return $pair;
     }
+
+    public function testCancellingQueuedTaskWakesTasksAlreadyAwaitingIt(): void
+    {
+        $victim = null;
+        $waiter = new Task(static function () use (&$victim): string {
+            try {
+                $victim->await();
+
+                return 'completed';
+            } catch (TaskCancelled) {
+                return 'cancelled';
+            }
+        });
+        new Task(static function () use (&$victim): void {
+            $victim->cancel();
+        });
+        $victim = new Task(static fn(): int => 42);
+
+        Loop::get()->run();
+
+        self::assertSame(Task::CANCELLED, $victim->getState());
+        self::assertSame('cancelled', $waiter->await());
+    }
 }
