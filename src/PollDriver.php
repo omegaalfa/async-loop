@@ -23,16 +23,16 @@ final class PollDriver implements IoDriver
 {
     /** Largest value Time\Duration accepts (~292 years); above it, TimeException. */
     private const MAX_TIMEOUT_NS = 9_223_372_035_999_999_999;
-
+    /** Reused for the very common non-blocking poll path. */
+    private static ?Duration $zeroTimeout = null;
     /** @var array<int, PollWatch> */
     private array $watches = [];
 
-    /** Reused for the very common non-blocking poll path. */
-    private static ?Duration $zeroTimeout = null;
-
     public function __construct(
         private readonly Context $context = new Context(),
-    ) {}
+    )
+    {
+    }
 
     public static function isAvailable(): bool
     {
@@ -47,6 +47,33 @@ final class PollDriver implements IoDriver
         $this->register($streamId, $generation, $stream, Event::Read);
     }
 
+    private function register(int $streamId, int $generation, mixed $stream, Event $event): void
+    {
+        if (!is_resource($stream) || get_resource_type($stream) !== 'stream') {
+            throw new \InvalidArgumentException('I/O waits require an open stream resource.');
+        }
+
+        $watch = $this->watches[$streamId] ?? null;
+
+        if ($watch === null) {
+            $watch = new PollWatch(
+                $this->context->add(new StreamPollHandle($stream), [$event], $streamId),
+                $stream,
+            );
+            $watch->setGeneration($event, $generation);
+            $this->watches[$streamId] = $watch;
+            return;
+        }
+
+        $before = $watch->events();
+        $watch->setGeneration($event, $generation);
+
+        // A new generation for an interest already registered needs no syscall.
+        if ($watch->events() !== $before) {
+            $watch->watcher->modifyEvents($watch->events());
+        }
+    }
+
     public function registerWrite(int $streamId, int $generation, $stream): void
     {
         $this->register($streamId, $generation, $stream, Event::Write);
@@ -55,6 +82,37 @@ final class PollDriver implements IoDriver
     public function removeRead(int $streamId, int $generation): void
     {
         $this->remove($streamId, $generation, Event::Read);
+    }
+
+    private function remove(int $streamId, int $generation, Event $event): void
+    {
+        $watch = $this->watches[$streamId] ?? null;
+        if ($watch?->generation($event) !== $generation) {
+            return;
+        }
+
+        $watch->setGeneration($event, null);
+        $this->syncOrDrop($streamId, $watch);
+    }
+
+    private function syncOrDrop(int $streamId, PollWatch $watch): void
+    {
+        if ($watch->isIdle()) {
+            unset($this->watches[$streamId]);
+            self::detach($watch->watcher);
+            return;
+        }
+
+        $watch->watcher->modifyEvents($watch->events());
+    }
+
+    private static function detach(Watcher $watcher): void
+    {
+        // The context may already have dropped it (closed stream, OneShot…);
+        // remove() on an inactive watcher throws InactiveWatcherException.
+        if ($watcher->isActive()) {
+            $watcher->remove();
+        }
     }
 
     public function removeWrite(int $streamId, int $generation): void
@@ -97,6 +155,45 @@ final class PollDriver implements IoDriver
         return $events;
     }
 
+    /** @return list<IoEvent> */
+    private function reapClosedStreams(): array
+    {
+        $events = [];
+        foreach ($this->watches as $streamId => $watch) {
+            if (!is_resource($watch->stream)) {
+                $this->fail(
+                    $streamId,
+                    $watch,
+                    $events,
+                    static fn(string $op): string => sprintf(
+                        'Stream closed while waiting for %s.',
+                        $op === 'read' ? 'readability' : 'writability',
+                    ),
+                );
+            }
+        }
+        return $events;
+    }
+
+    /**
+     * Fails every pending wait on the stream and drops its watcher.
+     *
+     * @param list<IoEvent> $events
+     * @param \Closure(string): string $message
+     */
+    private function fail(int $streamId, PollWatch $watch, array &$events, \Closure $message): void
+    {
+        if ($watch->read !== null) {
+            $events[] = new IoEvent($streamId, $watch->read, 'read', new StreamClosedException($message('read')));
+        }
+        if ($watch->write !== null) {
+            $events[] = new IoEvent($streamId, $watch->write, 'write', new StreamClosedException($message('write')));
+        }
+
+        unset($this->watches[$streamId]);
+        self::detach($watch->watcher);
+    }
+
     private static function durationFor(?int $timeoutNs): ?Duration
     {
         if ($timeoutNs === null) {
@@ -110,57 +207,11 @@ final class PollDriver implements IoDriver
         return Duration::fromNanoseconds(clamp($timeoutNs, 0, self::MAX_TIMEOUT_NS));
     }
 
-    public function clear(): void
-    {
-        foreach ($this->watches as $watch) {
-            self::detach($watch->watcher);
-        }
-        $this->watches = [];
-    }
-
-    private function register(int $streamId, int $generation, mixed $stream, Event $event): void
-    {
-        if (!is_resource($stream) || get_resource_type($stream) !== 'stream') {
-            throw new \InvalidArgumentException('I/O waits require an open stream resource.');
-        }
-
-        $watch = $this->watches[$streamId] ?? null;
-
-        if ($watch === null) {
-            $watch = new PollWatch(
-                $this->context->add(new StreamPollHandle($stream), [$event], $streamId),
-                $stream,
-            );
-            $watch->setGeneration($event, $generation);
-            $this->watches[$streamId] = $watch;
-            return;
-        }
-
-        $before = $watch->events();
-        $watch->setGeneration($event, $generation);
-
-        // A new generation for an interest already registered needs no syscall.
-        if ($watch->events() !== $before) {
-            $watch->watcher->modifyEvents($watch->events());
-        }
-    }
-
-    private function remove(int $streamId, int $generation, Event $event): void
-    {
-        $watch = $this->watches[$streamId] ?? null;
-        if ($watch?->generation($event) !== $generation) {
-            return;
-        }
-
-        $watch->setGeneration($event, null);
-        $this->syncOrDrop($streamId, $watch);
-    }
-
     /** @param list<IoEvent> $events */
     private function dispatch(int $streamId, PollWatch $watch, Watcher $watcher, array &$events): void
     {
         if ($watcher->hasTriggered(Event::Error)) {
-            $this->fail($streamId, $watch, $events, static fn (): string => 'Stream reported an I/O error.');
+            $this->fail($streamId, $watch, $events, static fn(): string => 'Stream reported an I/O error.');
             return;
         }
 
@@ -190,62 +241,11 @@ final class PollDriver implements IoDriver
         }
     }
 
-    /** @return list<IoEvent> */
-    private function reapClosedStreams(): array
+    public function clear(): void
     {
-        $events = [];
-        foreach ($this->watches as $streamId => $watch) {
-            if (!is_resource($watch->stream)) {
-                $this->fail(
-                    $streamId,
-                    $watch,
-                    $events,
-                    static fn (string $op): string => sprintf(
-                        'Stream closed while waiting for %s.',
-                        $op === 'read' ? 'readability' : 'writability',
-                    ),
-                );
-            }
-        }
-        return $events;
-    }
-
-    /**
-     * Fails every pending wait on the stream and drops its watcher.
-     *
-     * @param list<IoEvent>            $events
-     * @param \Closure(string): string $message
-     */
-    private function fail(int $streamId, PollWatch $watch, array &$events, \Closure $message): void
-    {
-        if ($watch->read !== null) {
-            $events[] = new IoEvent($streamId, $watch->read, 'read', new StreamClosedException($message('read')));
-        }
-        if ($watch->write !== null) {
-            $events[] = new IoEvent($streamId, $watch->write, 'write', new StreamClosedException($message('write')));
-        }
-
-        unset($this->watches[$streamId]);
-        self::detach($watch->watcher);
-    }
-
-    private function syncOrDrop(int $streamId, PollWatch $watch): void
-    {
-        if ($watch->isIdle()) {
-            unset($this->watches[$streamId]);
+        foreach ($this->watches as $watch) {
             self::detach($watch->watcher);
-            return;
         }
-
-        $watch->watcher->modifyEvents($watch->events());
-    }
-
-    private static function detach(Watcher $watcher): void
-    {
-        // The context may already have dropped it (closed stream, OneShot…);
-        // remove() on an inactive watcher throws InactiveWatcherException.
-        if ($watcher->isActive()) {
-            $watcher->remove();
-        }
+        $this->watches = [];
     }
 }

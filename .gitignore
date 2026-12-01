@@ -27,8 +27,11 @@ Thumbs.db
 
 # PHPUnit
 /phpunit.xml
-/phpunit.xml.dist
 /tests/_output/
+junit.xml
+coverage.xml
+/.phpunit.cache/
+/.phpunit.result.cache
 
 # Arquivos gerados
 autoload.php

@@ -59,6 +59,30 @@ final class Task
         Loop::get()->startTask($this);
     }
 
+    private function setState(string $state): void
+    {
+        if (self::$statsTrackingEnabled
+            || $state === self::COMPLETED
+            || $state === self::CANCELLED
+            || $state === self::FAILED
+        ) {
+            Loop::get()->taskStateChanged($this->state, $state);
+        }
+        $this->state = $state;
+    }
+
+    /** @internal Enable state counters after the first Loop stats snapshot. */
+    public static function enableStatsTracking(): void
+    {
+        self::$statsTrackingEnabled = true;
+    }
+
+    /** @internal */
+    public static function isStatsTrackingEnabled(): bool
+    {
+        return self::$statsTrackingEnabled;
+    }
+
     public function start(): void
     {
         if ($this->state === self::CANCELLED) {
@@ -74,6 +98,13 @@ final class Task
         $this->markSuspendedIfNeeded();
     }
 
+    private function markSuspendedIfNeeded(): void
+    {
+        if ($this->state === self::RUNNING && $this->fiber->isSuspended()) {
+            $this->setState(self::SUSPENDED);
+        }
+    }
+
     public function resume(): void
     {
         if ($this->state !== self::SUSPENDED || !$this->fiber->isSuspended()) {
@@ -84,13 +115,6 @@ final class Task
         Loop::get()->recordContextSwitch();
         $this->fiber->resume();
         $this->markSuspendedIfNeeded();
-    }
-
-    private function markSuspendedIfNeeded(): void
-    {
-        if ($this->state === self::RUNNING && $this->fiber->isSuspended()) {
-            $this->setState(self::SUSPENDED);
-        }
     }
 
     public function await(): mixed
@@ -113,6 +137,16 @@ final class Task
         return $this->error === null ? $this->result : throw $this->error;
     }
 
+    public function isDone(): bool
+    {
+        return $this->state === self::COMPLETED || $this->state === self::FAILED || $this->state === self::CANCELLED;
+    }
+
+    public function getState(): string
+    {
+        return $this->state;
+    }
+
     /** Request cooperative cancellation. Returns false if already terminal/requested. */
     public function cancel(): bool
     {
@@ -125,6 +159,8 @@ final class Task
             $this->setState(self::CANCELLED);
             $this->error = new TaskCancelled("Task #{$this->id} was cancelled before it started.");
             Loop::get()->taskCompleted($this, null);
+            // Tasks already awaiting this one must be resumed with cancellation.
+            Loop::get()->completeWaiters($this);
             return true;
         }
 
@@ -187,8 +223,8 @@ final class Task
     }
 
     /**
-     * @internal
      * @return list<WaitHandle>
+     * @internal
      */
     public function takeWaiters(): array
     {
@@ -198,8 +234,8 @@ final class Task
     }
 
     /**
-     * @internal
      * @return Fiber<null, mixed, void, mixed>
+     * @internal
      */
     public function getFiber(): Fiber
     {
@@ -211,43 +247,9 @@ final class Task
         return $this->id;
     }
 
-    public function getState(): string
-    {
-        return $this->state;
-    }
-
-    public function isDone(): bool
-    {
-        return $this->state === self::COMPLETED || $this->state === self::FAILED || $this->state === self::CANCELLED;
-    }
-
     public function getError(): ?Throwable
     {
         return $this->error;
-    }
-
-    private function setState(string $state): void
-    {
-        if (self::$statsTrackingEnabled
-            || $state === self::COMPLETED
-            || $state === self::CANCELLED
-            || $state === self::FAILED
-        ) {
-            Loop::get()->taskStateChanged($this->state, $state);
-        }
-        $this->state = $state;
-    }
-
-    /** @internal Enable state counters after the first Loop stats snapshot. */
-    public static function enableStatsTracking(): void
-    {
-        self::$statsTrackingEnabled = true;
-    }
-
-    /** @internal */
-    public static function isStatsTrackingEnabled(): bool
-    {
-        return self::$statsTrackingEnabled;
     }
 
     /** @internal Cleanup code may keep using cooperative waits during shutdown. */

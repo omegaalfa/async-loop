@@ -54,6 +54,99 @@ final class BoundedChannel
         Loop::get()->suspendOnChannel($this, 'send', $value);
     }
 
+    private function pump(): void
+    {
+        while (true) {
+            if (!$this->messages->isEmpty() && $this->receivers !== []) {
+                $receiver = $this->takeReceiver();
+                if ($receiver === null) continue;
+                $this->reserveReceive($receiver, $this->messages->shift());
+                $this->schedule($receiver);
+                continue;
+            }
+
+            if ($this->senders !== [] && $this->occupancy() < $this->capacity) {
+                $sender = $this->takeSender();
+                if ($sender === null) continue;
+                if ($this->messages->isEmpty() && $this->receivers !== []) {
+                    $receiver = $this->takeReceiver();
+                    if ($receiver !== null) {
+                        $this->reserveReceive($receiver, $sender->value);
+                        $this->acceptSender($sender);
+                        $this->schedule($receiver);
+                        $this->schedule($sender);
+                        continue;
+                    }
+                }
+                $this->messages->push($sender->value);
+                $this->recordDepth();
+                $this->acceptSender($sender);
+                $this->schedule($sender);
+                continue;
+            }
+
+            break;
+        }
+    }
+
+    private function takeReceiver(): ?ChannelWaiter
+    {
+        while ($this->receivers !== []) {
+            $id = array_key_first($this->receivers);
+            $waiter = $this->receivers[$id];
+            unset($this->receivers[$id]);
+            if ($this->receivers === []) $this->receivers = [];
+            $waiter->queueId = null;
+            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
+        }
+        return null;
+    }
+
+    private function reserveReceive(ChannelWaiter $receiver, mixed $value): void
+    {
+        $receiver->value = $value;
+        $receiver->hasValue = true;
+        $receiver->state = 'reserved';
+        $this->reservedReceives++;
+    }
+
+    private function schedule(ChannelWaiter $waiter): void
+    {
+        if ($waiter->handle === null) {
+            throw new LogicException('Cannot schedule a detached channel operation.');
+        }
+        Loop::get()->scheduleWake($waiter->handle);
+    }
+
+    private function occupancy(): int
+    {
+        return $this->messages->count() + $this->reservedReceives;
+    }
+
+    private function takeSender(): ?ChannelWaiter
+    {
+        while ($this->senders !== []) {
+            $id = array_key_first($this->senders);
+            $waiter = $this->senders[$id];
+            unset($this->senders[$id]);
+            if ($this->senders === []) $this->senders = [];
+            $waiter->queueId = null;
+            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
+        }
+        return null;
+    }
+
+    private function acceptSender(ChannelWaiter $sender): void
+    {
+        $sender->value = null;
+        $sender->state = 'reserved';
+    }
+
+    private function recordDepth(): void
+    {
+        $this->peakQueueDepth = max($this->peakQueueDepth, $this->messages->count());
+    }
+
     /** Receive the oldest value, suspending while the channel is empty. */
     public function receive(): mixed
     {
@@ -110,6 +203,14 @@ final class BoundedChannel
             $waiter->state = 'closed';
             $this->fail($waiter, new ChannelClosedException('Channel closed while waiting for a message.'));
         }
+    }
+
+    private function fail(ChannelWaiter $waiter, ChannelClosedException $error): void
+    {
+        if ($waiter->handle === null) {
+            throw new LogicException('Cannot fail a detached channel operation.');
+        }
+        Loop::get()->failWait($waiter->handle, $error);
     }
 
     public function isClosed(): bool
@@ -242,106 +343,5 @@ final class BoundedChannel
         }
         $waiter->state = 'delivered';
         $waiter->queueId = null;
-    }
-
-    private function pump(): void
-    {
-        while (true) {
-            if (!$this->messages->isEmpty() && $this->receivers !== []) {
-                $receiver = $this->takeReceiver();
-                if ($receiver === null) continue;
-                $this->reserveReceive($receiver, $this->messages->shift());
-                $this->schedule($receiver);
-                continue;
-            }
-
-            if ($this->senders !== [] && $this->occupancy() < $this->capacity) {
-                $sender = $this->takeSender();
-                if ($sender === null) continue;
-                if ($this->messages->isEmpty() && $this->receivers !== []) {
-                    $receiver = $this->takeReceiver();
-                    if ($receiver !== null) {
-                        $this->reserveReceive($receiver, $sender->value);
-                        $this->acceptSender($sender);
-                        $this->schedule($receiver);
-                        $this->schedule($sender);
-                        continue;
-                    }
-                }
-                $this->messages->push($sender->value);
-                $this->recordDepth();
-                $this->acceptSender($sender);
-                $this->schedule($sender);
-                continue;
-            }
-
-            break;
-        }
-    }
-
-    private function takeSender(): ?ChannelWaiter
-    {
-        while ($this->senders !== []) {
-            $id = array_key_first($this->senders);
-            $waiter = $this->senders[$id];
-            unset($this->senders[$id]);
-            if ($this->senders === []) $this->senders = [];
-            $waiter->queueId = null;
-            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
-        }
-        return null;
-    }
-
-    private function takeReceiver(): ?ChannelWaiter
-    {
-        while ($this->receivers !== []) {
-            $id = array_key_first($this->receivers);
-            $waiter = $this->receivers[$id];
-            unset($this->receivers[$id]);
-            if ($this->receivers === []) $this->receivers = [];
-            $waiter->queueId = null;
-            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
-        }
-        return null;
-    }
-
-    private function reserveReceive(ChannelWaiter $receiver, mixed $value): void
-    {
-        $receiver->value = $value;
-        $receiver->hasValue = true;
-        $receiver->state = 'reserved';
-        $this->reservedReceives++;
-    }
-
-    private function acceptSender(ChannelWaiter $sender): void
-    {
-        $sender->value = null;
-        $sender->state = 'reserved';
-    }
-
-    private function schedule(ChannelWaiter $waiter): void
-    {
-        if ($waiter->handle === null) {
-            throw new LogicException('Cannot schedule a detached channel operation.');
-        }
-        Loop::get()->scheduleWake($waiter->handle);
-    }
-
-    private function fail(ChannelWaiter $waiter, ChannelClosedException $error): void
-    {
-        if ($waiter->handle === null) {
-            throw new LogicException('Cannot fail a detached channel operation.');
-        }
-        Loop::get()->failWait($waiter->handle, $error);
-    }
-
-    private function occupancy(): int
-    {
-        return $this->messages->count() + $this->reservedReceives;
-    }
-
-    private function recordDepth(): void
-    {
-        $this->peakQueueDepth = max($this->peakQueueDepth, $this->messages->count());
     }
 }

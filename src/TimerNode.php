@@ -14,7 +14,8 @@ final class TimerNode
     public function __construct(
         public readonly int $at,
         public readonly int $sequence,
-        public ?Closure $callback,
-    ) {
+        public ?Closure     $callback,
+    )
+    {
     }
 }

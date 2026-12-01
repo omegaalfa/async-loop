@@ -22,11 +22,12 @@ final class WaitHandle
      * @param Fiber<null, mixed, void, mixed> $fiber
      */
     public function __construct(
-        public readonly Task $task,
-        public readonly Fiber $fiber,
+        public readonly Task   $task,
+        public readonly Fiber  $fiber,
         public readonly string $kind,
-        public readonly ?int $streamId = null,
-        public readonly int $generation = 0,
-    ) {
+        public readonly ?int   $streamId = null,
+        public readonly int    $generation = 0,
+    )
+    {
     }
 }

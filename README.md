@@ -1,4 +1,4 @@
-# Omegaalfa Async Loop
+# Async Loop
 
 Um event loop cooperativo para PHP. Ele executa várias tarefas no mesmo
 processo usando Fibers e suspende cada tarefa quando ela espera por um timer,
@@ -41,9 +41,9 @@ até que ela termine ou chegue a um ponto de suspensão.
 ## Instalação
 
 O pacote requer PHP 8.1 ou superior e não exige extensões de runtime adicionais.
-No PHP 8.6, o Loop usa automaticamente a API nativa `Io\\Poll`, com seleção do
-backend eficiente da plataforma. Em versões/builds sem essa API, usa o
-`StreamSelectDriver` como fallback.
+Quando a API nativa `Io\\Poll` está disponível no PHP 8.6, o Loop seleciona
+automaticamente esse backend. Em versões anteriores ou builds sem essa API,
+usa o `StreamSelectDriver` como fallback.
 
 ```sh
 composer require omegaalfa/async-loop
@@ -72,10 +72,11 @@ namespace.
 
 ### Prontidão para produção
 
-O pacote não possui dependências obrigatórias além do PHP `^8.1`. No PHP 8.6,
-usa automaticamente `Io\Poll`; no PHP 8.1–8.5, usa `StreamSelectDriver` como
-fallback. As dependências de PHPUnit, PHPStan, Infection e benchmarks são
-apenas de desenvolvimento e não são instaladas por consumidores em produção.
+O pacote não possui dependências obrigatórias além do PHP `^8.1`. O backend
+`Io\Poll` é usado automaticamente quando está disponível no PHP 8.6; no PHP
+8.1–8.5, o `StreamSelectDriver` é usado como fallback. As dependências de
+PHPUnit, PHPStan e Infection são apenas de desenvolvimento e não são instaladas
+por consumidores em produção.
 
 ## Primeira execução
 
@@ -312,9 +313,10 @@ pendentes do Loop.
 
 ## Esperar por I/O
 
-O driver padrão observa streams com a API nativa de polling do PHP 8.6. As
-operações `waitReadable()` e `waitWritable()` suspendem a Task até o stream
-indicar prontidão:
+O driver padrão usa a API nativa de polling do PHP 8.6 quando ela está
+disponível. Em outros builds, o Loop seleciona automaticamente o
+`StreamSelectDriver`. As operações `waitReadable()` e `waitWritable()` suspendem
+a Task até o stream indicar prontidão:
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -892,11 +894,19 @@ do limite comum de `FD_SETSIZE`:
 vendor/bin/phpunit --no-coverage tests/PollDriverScalabilityTest.php
 ```
 
-Os benchmarks ficam em [`benchmarks/README.md`](benchmarks/README.md). Eles
-executam processos isolados, verificam o total concluído e registram resultados
-brutos e relatórios Markdown. Medições dependem do PHP, do sistema operacional,
-do hardware e da carga; não trate números de outra máquina como garantia de
-desempenho.
+O benchmark versionado compara `PollDriver` e `StreamSelectDriver` com conexões
+TCP locais persistentes. Execute-o no PHP 8.6 em um ambiente que permita
+listeners de loopback:
+
+```sh
+php benchmarks/poll_driver.php
+```
+
+Ele mede cenários com 500, 1.000 e 2.000 conexões keep-alive e informa latência
+mediana, p95 e operações por segundo. As medições dependem do PHP, do sistema
+operacional, do hardware e da carga; não trate números de outra máquina como
+garantia de desempenho. Consulte [`benchmarks/README.md`](benchmarks/README.md)
+para as limitações do cenário.
 
 ## Documentação complementar
 

@@ -21,10 +21,12 @@ final class PollWatch
      */
     public function __construct(
         public readonly Watcher $watcher,
-        public readonly mixed $stream,
-        public ?int $read = null,
-        public ?int $write = null,
-    ) {}
+        public readonly mixed   $stream,
+        public ?int             $read = null,
+        public ?int             $write = null,
+    )
+    {
+    }
 
     public function generation(Event $event): ?int
     {
