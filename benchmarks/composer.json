@@ -1,0 +1,14 @@
+{
+  "name": "omegaalfa/async-loop-benchmarks",
+  "description": "Optional benchmark dependencies for omegaalfa/async-loop",
+  "private": true,
+  "require": {
+    "php": "^8.1",
+    "react/event-loop": "3.x-dev",
+    "amphp/amp": "3.x-dev",
+    "revolt/event-loop": "^1.0@dev",
+    "omegaalfa/fiber-event-loop": "dev-main"
+  },
+  "minimum-stability": "dev",
+  "prefer-stable": true
+}

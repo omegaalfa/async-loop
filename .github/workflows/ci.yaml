@@ -81,10 +81,15 @@ jobs:
           php-version: "8.1"
 
       - name: 📥 Install production dependencies
-        run: composer install --no-dev --no-progress --prefer-dist --optimize-autoloader
+        # Without composer.lock, Composer still resolves root require-dev
+        # constraints before applying --no-dev. PHPUnit 11 requires PHP 8.2,
+        # while this production smoke test intentionally runs on PHP 8.1.
+        # The package has no runtime dependencies, so ignoring PHP constraints
+        # here does not install an incompatible production package.
+        run: composer install --no-dev --ignore-platform-req=php --no-progress --prefer-dist --optimize-autoloader
 
       - name: ✅ Smoke test public runtime
-        run: php -r 'require "vendor/autoload.php"; $loop = Omegaalfa\\Loop\\Loop::get(); $loop->defer(static fn () => $loop->stop()); $loop->run();'
+        run: php -r 'require "vendor/autoload.php"; $loop = Omegaalfa\Loop\Loop::get(); $loop->defer(static fn () => $loop->stop()); $loop->run();'
 
   quality:
     name: 🔎 Static analysis and coding standards
