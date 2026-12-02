@@ -55,7 +55,8 @@ final class LoopShutdownTest extends TestCase
 
         $loop = Loop::get();
         $before = getrusage();
-        $loop->after(0.2, static function (): void {});
+        $loop->after(0.2, static function (): void {
+        });
         $started = hrtime(true);
         $loop->run();
         $elapsed = (hrtime(true) - $started) / 1_000_000_000;

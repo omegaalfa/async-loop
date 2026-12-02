@@ -34,12 +34,14 @@ final class LoopShutdownLifecycleTest extends TestCase
         $loop->defer(static function () use ($loop, &$rejectedDefer, &$rejectedTimer): void {
             $loop->shutdown();
             try {
-                $loop->defer(static function (): void {});
+                $loop->defer(static function (): void {
+                });
             } catch (LogicException) {
                 $rejectedDefer = true;
             }
             try {
-                $loop->after(0.0, static function (): void {});
+                $loop->after(0.0, static function (): void {
+                });
             } catch (LogicException) {
                 $rejectedTimer = true;
             }

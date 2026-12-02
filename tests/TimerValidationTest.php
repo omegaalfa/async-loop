@@ -29,14 +29,19 @@ final class TimerValidationTest extends TestCase
     public function testAfterRejectsUnrepresentableDelays(float $seconds): void
     {
         $this->expectException(InvalidArgumentException::class);
-        Loop::get()->after($seconds, static function (): void {});
+        Loop::get()->after($seconds, static function (): void {
+        });
     }
 
     public function testAfterStillAcceptsZeroAndFiniteDelays(): void
     {
         $fired = 0;
-        Loop::get()->after(0.0, static function () use (&$fired): void { $fired++; });
-        Loop::get()->after(0.01, static function () use (&$fired): void { $fired++; });
+        Loop::get()->after(0.0, static function () use (&$fired): void {
+            $fired++;
+        });
+        Loop::get()->after(0.01, static function () use (&$fired): void {
+            $fired++;
+        });
         Loop::get()->run();
 
         self::assertSame(2, $fired);

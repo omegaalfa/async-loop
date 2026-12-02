@@ -37,13 +37,13 @@
     "phpunit/phpunit": "^11.5",
     "infection/infection": "^0.29",
     "phpstan/phpstan": "^2.1",
-    "friendsofphp/php-cs-fixer": "^3.56"
+    "friendsofphp/php-cs-fixer": "^3.95"
   },
   "scripts": {
     "test": "phpunit --no-coverage",
     "test-coverage": "@php -d xdebug.mode=coverage vendor/bin/phpunit -c phpunit.xml.dist --coverage-html=coverage --coverage-text",
     "quality:stan": "phpstan analyse --configuration=phpstan.neon",
-    "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --allow-risky=yes --config=.php-cs-fixer.php",
+    "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --sequential --allow-risky=yes --config=.php-cs-fixer.php",
     "quality:fix": "@php tools/php-cs-fixer.php fix --allow-risky=yes --config=.php-cs-fixer.php",
     "quality:mutation": [
       "Composer\\Config::disableProcessTimeout",
