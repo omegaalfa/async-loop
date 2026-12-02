@@ -52,7 +52,7 @@ final class SchedulerFairnessTest extends TestCase
             $callbacksAtIo = $processed;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         for ($i = 0; $i < $total; $i++) {
@@ -88,7 +88,7 @@ final class SchedulerFairnessTest extends TestCase
             $callbacksAtIo = $callbackCount;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $callback = null;
@@ -126,7 +126,7 @@ final class SchedulerFairnessTest extends TestCase
             $timersAtIo = $timerCount;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $timer = null;
@@ -169,7 +169,7 @@ final class SchedulerFairnessTest extends TestCase
                 }
             });
         }
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $driver->enabled = true;
         $loop->after(0.0, static function () use (&$completedAtTimer, &$completed): void {
@@ -209,7 +209,7 @@ final class SchedulerFairnessTest extends TestCase
                 });
             }
         }
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $driver->enabled = true;
 
@@ -247,7 +247,9 @@ final class AlwaysReadyTestDriver implements IoDriver
         $this->readers[$streamId] = ['generation' => $generation, 'stream' => $stream];
     }
 
-    public function registerWrite(int $streamId, int $generation, $stream): void {}
+    public function registerWrite(int $streamId, int $generation, $stream): void
+    {
+    }
 
     public function removeRead(int $streamId, int $generation): void
     {
@@ -256,7 +258,9 @@ final class AlwaysReadyTestDriver implements IoDriver
         }
     }
 
-    public function removeWrite(int $streamId, int $generation): void {}
+    public function removeWrite(int $streamId, int $generation): void
+    {
+    }
 
     public function wait(?int $timeoutNs): array
     {

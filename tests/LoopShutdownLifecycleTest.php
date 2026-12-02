@@ -84,7 +84,7 @@ final class LoopShutdownLifecycleTest extends TestCase
                 $finallyRan = true;
             }
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         self::assertSame(Task::SUSPENDED, $task->getState());
 
@@ -100,9 +100,9 @@ final class LoopShutdownLifecycleTest extends TestCase
     {
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $readTask = new Task(static fn() => Loop::get()->waitReadable($reader));
-        $writeTask = new Task(static fn() => Loop::get()->waitWritable($writer));
-        $loop->defer(static fn() => $loop->stop());
+        $readTask = new Task(static fn () => Loop::get()->waitReadable($reader));
+        $writeTask = new Task(static fn () => Loop::get()->waitWritable($writer));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $loop->shutdown();
 
@@ -125,7 +125,7 @@ final class LoopShutdownLifecycleTest extends TestCase
         $parent = new Task(static function () use ($child): void {
             $child->await();
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $loop->shutdown();
@@ -181,7 +181,7 @@ final class LoopShutdownLifecycleTest extends TestCase
         $loop = Loop::get();
         $callbackRan = false;
         $timerRan = false;
-        $loop->defer(static fn() => $loop->shutdown());
+        $loop->defer(static fn () => $loop->shutdown());
         $loop->defer(static function () use (&$callbackRan): void {
             $callbackRan = true;
         });
@@ -200,7 +200,7 @@ final class LoopShutdownLifecycleTest extends TestCase
     {
         $loop = Loop::get();
         $laterTimerRan = false;
-        $loop->after(0.0, static fn() => $loop->shutdown());
+        $loop->after(0.0, static fn () => $loop->shutdown());
         $loop->after(0.0, static function () use (&$laterTimerRan): void {
             $laterTimerRan = true;
         });
@@ -221,7 +221,7 @@ final class LoopShutdownLifecycleTest extends TestCase
                 throw new \RuntimeException('cleanup failed');
             }
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         try {

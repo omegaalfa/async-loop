@@ -11,6 +11,7 @@ use Omegaalfa\Loop\Task;
 use Omegaalfa\Loop\Timer;
 use Omegaalfa\Loop\TimerNode;
 use PHPUnit\Framework\TestCase;
+
 use function Omegaalfa\Loop\async;
 use function Omegaalfa\Loop\await;
 use function Omegaalfa\Loop\pause;
@@ -66,14 +67,14 @@ final class CoverageGapsTest extends TestCase
 
             return 'resumed';
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame(Task::SUSPENDED, $task->getState());
         $loop->resumeFiber($task->getFiber());
         self::assertSame('resumed', $task->await());
 
-        $foreignFiber = new Fiber(static fn() => null);
+        $foreignFiber = new Fiber(static fn () => null);
         $this->expectException(LogicException::class);
         $loop->resumeFiber($foreignFiber);
     }
@@ -87,7 +88,7 @@ final class CoverageGapsTest extends TestCase
     public function testTimerLegacyExtractReturnsTheExpectedTuple(): void
     {
         $timer = new Timer();
-        $callback = static fn(): null => null;
+        $callback = static fn (): null => null;
         $timer->insert([123, 7, $callback]);
 
         self::assertSame([123, 7, $callback], $timer->extract());
@@ -97,8 +98,8 @@ final class CoverageGapsTest extends TestCase
     public function testTimerRemovalKeepsUnmatchedCallbacksAndRejectsInvalidEntries(): void
     {
         $timer = new Timer();
-        $removed = static fn(): null => null;
-        $kept = static fn(): null => null;
+        $removed = static fn (): null => null;
+        $kept = static fn (): null => null;
         $timer->insert([10, 1, $removed]);
         $timer->insert([20, 2, $kept]);
         $timer->removeCallback($removed);
@@ -128,8 +129,8 @@ final class CoverageGapsTest extends TestCase
     public function testTimerHeapDiscardsTombstonesAndRejectsEmptyExtraction(): void
     {
         $timer = new Timer();
-        $first = $timer->schedule(10, 1, static fn(): null => null);
-        $retained = static fn(): null => null;
+        $first = $timer->schedule(10, 1, static fn (): null => null);
+        $retained = static fn (): null => null;
         $timer->schedule(20, 2, $retained);
         $timer->schedule(30, 3, $retained);
         self::assertTrue($timer->remove($first));
@@ -146,8 +147,8 @@ final class CoverageGapsTest extends TestCase
     public function testCallbackRemovalAlsoDiscardsAnUnvisitedTombstone(): void
     {
         $timer = new Timer();
-        $removedNode = $timer->schedule(10, 1, static fn(): null => null);
-        $callback = static fn(): null => null;
+        $removedNode = $timer->schedule(10, 1, static fn (): null => null);
+        $callback = static fn (): null => null;
         $timer->schedule(20, 2, $callback);
         $timer->schedule(30, 3, $callback);
         self::assertTrue($timer->remove($removedNode));

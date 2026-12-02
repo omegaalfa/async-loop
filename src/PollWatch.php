@@ -24,8 +24,7 @@ final class PollWatch
         public readonly mixed   $stream,
         public ?int             $read = null,
         public ?int             $write = null,
-    )
-    {
+    ) {
     }
 
     public function generation(Event $event): ?int

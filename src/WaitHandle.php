@@ -27,7 +27,6 @@ final class WaitHandle
         public readonly string $kind,
         public readonly ?int   $streamId = null,
         public readonly int    $generation = 0,
-    )
-    {
+    ) {
     }
 }

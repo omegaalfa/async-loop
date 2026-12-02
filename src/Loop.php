@@ -142,7 +142,7 @@ final class Loop
     /** @internal */
     public function startTask(Task $task): void
     {
-        $this->enqueueInternal(static fn() => $task->start());
+        $this->enqueueInternal(static fn () => $task->start());
     }
 
     /**
@@ -181,7 +181,7 @@ final class Loop
         if ($handle !== null && $handle->active) {
             $this->removeWaitHandle($handle);
         }
-        $this->enqueueInternal(static fn() => $task->deliverCancellation());
+        $this->enqueueInternal(static fn () => $task->deliverCancellation());
     }
 
     private function removeWaitHandle(WaitHandle $handle): void
@@ -238,7 +238,7 @@ final class Loop
     /** @internal Queue a wait resumption to avoid nested Fiber execution. */
     public function scheduleWake(WaitHandle $handle): void
     {
-        $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+        $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
     }
 
     /** @internal Resume a task only if this exact wait is still active. */
@@ -339,7 +339,7 @@ final class Loop
     public function completeWaiters(Task $task): void
     {
         foreach ($task->takeWaiters() as $handle) {
-            $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+            $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
         }
     }
 
@@ -392,21 +392,21 @@ final class Loop
 
         try {
             if ($kind === 'timer') {
-                $handle->timerEntry = $this->insertTimer($seconds ?? 0.0, static fn() => Loop::get()->wake($handle));
+                $handle->timerEntry = $this->insertTimer($seconds ?? 0.0, static fn () => Loop::get()->wake($handle));
             } elseif ($kind === 'read') {
                 $this->ioDriver->registerRead($streamId, $handle->generation, $stream);
                 $this->readers[$streamId] = $handle;
                 if ($seconds !== null) {
-                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn () => Loop::get()->timeoutIoWait($handle));
                 }
             } elseif ($kind === 'write') {
                 $this->ioDriver->registerWrite($streamId, $handle->generation, $stream);
                 $this->writers[$streamId] = $handle;
                 if ($seconds !== null) {
-                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn () => Loop::get()->timeoutIoWait($handle));
                 }
             } elseif ($kind === 'pause') {
-                $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+                $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
             }
         } catch (Throwable $error) {
             $this->removeWaitHandle($handle);

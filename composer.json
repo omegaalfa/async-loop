@@ -44,6 +44,7 @@
     "test-coverage": "@php -d xdebug.mode=coverage vendor/bin/phpunit -c phpunit.xml.dist --coverage-html=coverage --coverage-text",
     "quality:stan": "phpstan analyse --configuration=phpstan.neon",
     "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --allow-risky=yes --config=.php-cs-fixer.php",
+    "quality:fix": "@php tools/php-cs-fixer.php fix --allow-risky=yes --config=.php-cs-fixer.php",
     "quality:mutation": [
       "Composer\\Config::disableProcessTimeout",
       "infection --configuration=infection.json5 --test-framework=phpunit --only-covered --threads=1 --min-msi=60"

@@ -30,8 +30,7 @@ final class PollDriver implements IoDriver
 
     public function __construct(
         private readonly Context $context = new Context(),
-    )
-    {
+    ) {
     }
 
     public static function isAvailable(): bool
@@ -165,7 +164,7 @@ final class PollDriver implements IoDriver
                     $streamId,
                     $watch,
                     $events,
-                    static fn(string $op): string => sprintf(
+                    static fn (string $op): string => sprintf(
                         'Stream closed while waiting for %s.',
                         $op === 'read' ? 'readability' : 'writability',
                     ),
@@ -211,7 +210,7 @@ final class PollDriver implements IoDriver
     private function dispatch(int $streamId, PollWatch $watch, Watcher $watcher, array &$events): void
     {
         if ($watcher->hasTriggered(Event::Error)) {
-            $this->fail($streamId, $watch, $events, static fn(): string => 'Stream reported an I/O error.');
+            $this->fail($streamId, $watch, $events, static fn (): string => 'Stream reported an I/O error.');
             return;
         }
 
