@@ -32,7 +32,9 @@ function reproduce(string $case): array
         $references = [WeakReference::create($task)];
         $task->await();
     } elseif ($case === 'failed') {
-        $task = async(static function (): never { throw new RuntimeException('task failed'); });
+        $task = async(static function (): never {
+            throw new RuntimeException('task failed');
+        });
         $references = [WeakReference::create($task)];
         try {
             $task->await();
@@ -76,8 +78,12 @@ function reproduce(string $case): array
         $references = [WeakReference::create($child), WeakReference::create($parent)];
         $parent->await();
     } elseif ($case === 'await_all_failures') {
-        $first = async(static function (): never { throw new RuntimeException('first'); });
-        $second = async(static function (): never { throw new RuntimeException('second'); });
+        $first = async(static function (): never {
+            throw new RuntimeException('first');
+        });
+        $second = async(static function (): never {
+            throw new RuntimeException('second');
+        });
         $references = [WeakReference::create($first), WeakReference::create($second)];
         try {
             awaitAll($first, $second);
@@ -158,7 +164,9 @@ $loop = Loop::get();
 $tasks = [];
 $references = [];
 for ($i = 0; $i < 2_000; $i++) {
-    $task = async(static function (): never { throw new RuntimeException('stress failure'); });
+    $task = async(static function (): never {
+        throw new RuntimeException('stress failure');
+    });
     $tasks[] = $task;
     if ($i % 100 === 0) {
         $references[] = WeakReference::create($task);

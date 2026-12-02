@@ -19,10 +19,14 @@ final class TimerHeapTest extends TestCase
     public function testTimersUseDeadlineThenInsertionSequence(): void
     {
         $timers = new Timer();
-        $timers->schedule(20, 0, static function (): void {});
-        $sameDeadlineFirst = $timers->schedule(10, 1, static function (): void {});
-        $sameDeadlineSecond = $timers->schedule(10, 2, static function (): void {});
-        $earlier = $timers->schedule(5, 3, static function (): void {});
+        $timers->schedule(20, 0, static function (): void {
+        });
+        $sameDeadlineFirst = $timers->schedule(10, 1, static function (): void {
+        });
+        $sameDeadlineSecond = $timers->schedule(10, 2, static function (): void {
+        });
+        $earlier = $timers->schedule(5, 3, static function (): void {
+        });
 
         self::assertSame($earlier, $timers->extractNext());
         self::assertSame($sameDeadlineFirst, $timers->extractNext());
@@ -33,7 +37,8 @@ final class TimerHeapTest extends TestCase
     public function testLegacyTupleAndCallbackRemovalMethodsRemainAvailable(): void
     {
         $timers = new Timer();
-        $callback = static function (): void {};
+        $callback = static function (): void {
+        };
         $timers->insert([10, 1, $callback]);
         $timers->insert([20, 2, $callback]);
 
@@ -49,7 +54,8 @@ final class TimerHeapTest extends TestCase
         $timers = new Timer();
         $payload = (object) ['data' => str_repeat('x', 4096)];
         $weak = WeakReference::create($payload);
-        $callback = static function () use ($payload): void {};
+        $callback = static function () use ($payload): void {
+        };
         $node = $timers->schedule(100, 1, $callback);
         unset($payload, $callback);
 
@@ -65,7 +71,8 @@ final class TimerHeapTest extends TestCase
     public function testExtractedTimerCannotBeRemovedOrRetainedAsPending(): void
     {
         $timers = new Timer();
-        $node = $timers->schedule(1, 1, static function (): void {});
+        $node = $timers->schedule(1, 1, static function (): void {
+        });
 
         self::assertSame($node, $timers->extractNext());
         self::assertFalse($timers->remove($node));
@@ -140,7 +147,8 @@ final class TimerHeapTest extends TestCase
         for ($i = 0; $i < 2000; $i++) {
             $payload = (object) ['data' => str_repeat('p', 4096)];
             $weakPayloads[] = WeakReference::create($payload);
-            $callback = static function () use ($payload): void {};
+            $callback = static function () use ($payload): void {
+            };
             $nodes[] = $timers->schedule(1_000_000 + $i, $i, $callback);
             unset($payload, $callback);
         }

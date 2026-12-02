@@ -6,8 +6,9 @@ $finder = PhpCsFixer\Finder::create()
 
 return (new PhpCsFixer\Config())
     ->setRiskyAllowed(false)
+    ->setUnsupportedPhpVersionAllowed(true)
     ->setRules([
-    '@PSR12' => true,
-    'declare_strict_types' => true,
+        '@PSR12' => true,
+        'declare_strict_types' => true,
     ])
     ->setFinder($finder);

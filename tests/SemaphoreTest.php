@@ -55,7 +55,9 @@ final class SemaphoreTest extends TestCase
         });
         foreach (['a', 'b', 'c'] as $name) {
             $tasks[] = new Task(static function () use ($semaphore, &$order, $name): void {
-                $semaphore->withPermit(static function () use (&$order, $name): void { $order[] = $name; });
+                $semaphore->withPermit(static function () use (&$order, $name): void {
+                    $order[] = $name;
+                });
             });
         }
         Loop::get()->run();
@@ -119,7 +121,11 @@ final class SemaphoreTest extends TestCase
                 $cleaned = true;
             }
         });
-        $second = new Task(static function () use ($semaphore, &$order): void { $semaphore->withPermit(static function () use (&$order): void { $order[] = 'second'; }); });
+        $second = new Task(static function () use ($semaphore, &$order): void {
+            $semaphore->withPermit(static function () use (&$order): void {
+                $order[] = 'second';
+            });
+        });
         Loop::get()->defer(static fn () => $first->cancel());
         Loop::get()->run();
         self::assertTrue($cleaned);
@@ -147,10 +153,14 @@ final class SemaphoreTest extends TestCase
             });
         });
         $firstWaiter = new Task(static function () use ($semaphore, &$order): void {
-            $semaphore->withPermit(static function () use (&$order): void { $order[] = 'first'; });
+            $semaphore->withPermit(static function () use (&$order): void {
+                $order[] = 'first';
+            });
         });
         $secondWaiter = new Task(static function () use ($semaphore, &$order): void {
-            $semaphore->withPermit(static function () use (&$order): void { $order[] = 'second'; });
+            $semaphore->withPermit(static function () use (&$order): void {
+                $order[] = 'second';
+            });
         });
         Loop::get()->run();
         self::assertSame(Task::SUSPENDED, $firstWaiter->getState());
@@ -175,8 +185,14 @@ final class SemaphoreTest extends TestCase
     {
         $semaphore = new Semaphore(1);
         $nextRan = false;
-        $failed = new Task(static fn () => $semaphore->withPermit(static function (): never { throw new RuntimeException('operation failed'); }));
-        $next = new Task(static function () use ($semaphore, &$nextRan): void { $semaphore->withPermit(static function () use (&$nextRan): void { $nextRan = true; }); });
+        $failed = new Task(static fn () => $semaphore->withPermit(static function (): never {
+            throw new RuntimeException('operation failed');
+        }));
+        $next = new Task(static function () use ($semaphore, &$nextRan): void {
+            $semaphore->withPermit(static function () use (&$nextRan): void {
+                $nextRan = true;
+            });
+        });
         $observer = new Task(static function () use ($failed): void {
             try {
                 $failed->await();

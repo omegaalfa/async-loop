@@ -187,8 +187,12 @@ final class BoundedChannelTest extends TestCase
         $channel = new BoundedChannel(1);
         $first = new Task(static fn () => $channel->receive());
         $second = new Task(static fn () => $channel->receive());
-        $producer = new Task(static function () use ($channel): void { $channel->send('reserved'); });
-        $canceller = new Task(static function () use ($first): void { $first->cancel(); });
+        $producer = new Task(static function () use ($channel): void {
+            $channel->send('reserved');
+        });
+        $canceller = new Task(static function () use ($first): void {
+            $first->cancel();
+        });
         Loop::get()->run();
         self::assertSame(Task::CANCELLED, $first->getState());
         self::assertSame('reserved', $second->await());
@@ -209,7 +213,9 @@ final class BoundedChannelTest extends TestCase
         $channel->send('occupies capacity');
         $producer = new Task(static fn () => $channel->send('already accepted'));
         $consumer = new Task(static fn () => $channel->receive());
-        $canceller = new Task(static function () use ($producer): void { $producer->cancel(); });
+        $canceller = new Task(static function () use ($producer): void {
+            $producer->cancel();
+        });
         Loop::get()->run();
         self::assertSame('occupies capacity', $consumer->await());
         self::assertSame(Task::CANCELLED, $producer->getState());
