@@ -46,7 +46,7 @@ final class TaskCancellationTest extends TestCase
                 $finallyRan = true;
             }
         });
-        Loop::get()->defer(static fn() => $task->cancel());
+        Loop::get()->defer(static fn () => $task->cancel());
 
         $started = hrtime(true);
         Loop::get()->run();
@@ -60,8 +60,8 @@ final class TaskCancellationTest extends TestCase
     public function testCancelDuringReadRemovesRegistrationAndAllowsAnotherWaiter(): void
     {
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => Loop::get()->waitReadable($reader));
-        Loop::get()->defer(static fn() => $task->cancel());
+        $task = new Task(static fn () => Loop::get()->waitReadable($reader));
+        Loop::get()->defer(static fn () => $task->cancel());
         Loop::get()->run();
 
         self::assertSame(Task::CANCELLED, $task->getState());
@@ -79,8 +79,8 @@ final class TaskCancellationTest extends TestCase
     public function testCancelDuringWriteRemovesRegistrationAndAllowsAnotherWaiter(): void
     {
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => Loop::get()->waitWritable($writer));
-        Loop::get()->defer(static fn() => $task->cancel());
+        $task = new Task(static fn () => Loop::get()->waitWritable($writer));
+        Loop::get()->defer(static fn () => $task->cancel());
         Loop::get()->run();
 
         self::assertSame(Task::CANCELLED, $task->getState());
@@ -100,8 +100,8 @@ final class TaskCancellationTest extends TestCase
             Loop::get()->pause();
             return 'child completed';
         });
-        $parent = new Task(static fn(): string => $child->await());
-        Loop::get()->defer(static fn() => $parent->cancel());
+        $parent = new Task(static fn (): string => $child->await());
+        Loop::get()->defer(static fn () => $parent->cancel());
         Loop::get()->run();
 
         self::assertSame(Task::CANCELLED, $parent->getState());
@@ -111,7 +111,7 @@ final class TaskCancellationTest extends TestCase
 
     public function testCancelCompletedTaskIsNoOp(): void
     {
-        $task = new Task(static fn(): int => 42);
+        $task = new Task(static fn (): int => 42);
         self::assertSame(42, $task->await());
         self::assertFalse($task->cancel());
         self::assertSame(Task::COMPLETED, $task->getState());
@@ -141,7 +141,7 @@ final class TaskCancellationTest extends TestCase
         new Task(static function () use (&$victim): void {
             $victim->cancel();
         });
-        $victim = new Task(static fn(): int => 42);
+        $victim = new Task(static fn (): int => 42);
 
         Loop::get()->run();
 

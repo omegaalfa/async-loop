@@ -26,7 +26,7 @@ final class TaskLifecycleTest extends TestCase
         });
 
         self::assertSame(Task::QUEUED, $task->getState());
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         self::assertSame(Task::SUSPENDED, $task->getState());
         $loop->run();
@@ -42,7 +42,7 @@ final class TaskLifecycleTest extends TestCase
             Loop::get()->pause();
             return 'resumed';
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
 
         $loop->run();
         self::assertSame(Task::SUSPENDED, $task->getState());

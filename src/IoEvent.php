@@ -13,7 +13,6 @@ final class IoEvent
         public readonly int        $generation,
         public readonly string     $operation,
         public readonly ?Throwable $error = null,
-    )
-    {
+    ) {
     }
 }

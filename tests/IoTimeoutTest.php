@@ -92,19 +92,26 @@ final class IoTimeoutTest extends TestCase
         self::assertSame('a', $timed->await());
         self::assertSame('b', $legacy->await());
         $this->assertNoWaitRegistrations($loop);
-        foreach ([$reader, $writer, $legacyReader, $legacyWriter] as $stream) fclose($stream);
+        foreach ([$reader, $writer, $legacyReader, $legacyWriter] as $stream) {
+            fclose($stream);
+        }
     }
 
     public function testIoEventReturnedAtTimeoutBoundaryWinsExactlyOnce(): void
     {
-        $driver = new class implements IoDriver {
+        $driver = new class () implements IoDriver {
             /** @var array<int, array{generation:int, stream:mixed}> */
             public array $readers = [];
             public bool $emitted = false;
             public int $removals = 0;
 
-            public function registerRead(int $streamId, int $generation, $stream): void { $this->readers[$streamId] = ['generation' => $generation, 'stream' => $stream]; }
-            public function registerWrite(int $streamId, int $generation, $stream): void {}
+            public function registerRead(int $streamId, int $generation, $stream): void
+            {
+                $this->readers[$streamId] = ['generation' => $generation, 'stream' => $stream];
+            }
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
             public function removeRead(int $streamId, int $generation): void
             {
                 if (($this->readers[$streamId]['generation'] ?? null) === $generation) {
@@ -112,17 +119,28 @@ final class IoTimeoutTest extends TestCase
                     $this->removals++;
                 }
             }
-            public function removeWrite(int $streamId, int $generation): void {}
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
             public function wait(?int $timeoutNs): array
             {
-                if ($this->emitted) return [];
-                if ($timeoutNs !== null && $timeoutNs > 0) time_nanosleep(intdiv($timeoutNs, 1_000_000_000), $timeoutNs % 1_000_000_000);
+                if ($this->emitted) {
+                    return [];
+                }
+                if ($timeoutNs !== null && $timeoutNs > 0) {
+                    time_nanosleep(intdiv($timeoutNs, 1_000_000_000), $timeoutNs % 1_000_000_000);
+                }
                 $this->emitted = true;
                 $events = [];
-                foreach ($this->readers as $id => $watch) $events[] = new IoEvent($id, $watch['generation'], 'read');
+                foreach ($this->readers as $id => $watch) {
+                    $events[] = new IoEvent($id, $watch['generation'], 'read');
+                }
                 return $events;
             }
-            public function clear(): void { $this->readers = []; }
+            public function clear(): void
+            {
+                $this->readers = [];
+            }
         };
 
         $loop = Loop::get($driver);
@@ -153,7 +171,11 @@ final class IoTimeoutTest extends TestCase
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
         $zero = new Task(static function () use ($reader): string {
-            try { Loop::get()->waitReadable($reader, 0); } catch (IoTimeoutException) { return 'timeout'; }
+            try {
+                Loop::get()->waitReadable($reader, 0);
+            } catch (IoTimeoutException) {
+                return 'timeout';
+            }
             return 'ready';
         });
         $loop->run();
@@ -161,8 +183,11 @@ final class IoTimeoutTest extends TestCase
 
         foreach ([-0.1, INF, NAN] as $invalid) {
             $task = new Task(static function () use ($reader, $invalid): bool {
-                try { Loop::get()->waitReadable($reader, $invalid); }
-                catch (InvalidArgumentException) { return true; }
+                try {
+                    Loop::get()->waitReadable($reader, $invalid);
+                } catch (InvalidArgumentException) {
+                    return true;
+                }
                 return false;
             });
             self::assertTrue($task->await());
@@ -177,8 +202,8 @@ final class IoTimeoutTest extends TestCase
     {
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => $loop->waitReadable($reader, 10.0));
-        $loop->defer(static fn() => $loop->stop());
+        $task = new Task(static fn () => $loop->waitReadable($reader, 10.0));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame(Task::SUSPENDED, $task->getState());
@@ -197,8 +222,8 @@ final class IoTimeoutTest extends TestCase
     {
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => $loop->waitReadable($reader, 60.0));
-        $loop->defer(static fn() => $loop->stop());
+        $task = new Task(static fn () => $loop->waitReadable($reader, 60.0));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame(1, $this->timerCount($loop));
@@ -220,10 +245,18 @@ final class IoTimeoutTest extends TestCase
         [$lateReader, $lateWriter] = $this->socketPair();
         $order = [];
         $early = new Task(static function () use ($earlyReader, &$order): void {
-            try { Loop::get()->waitReadable($earlyReader, 0.005); } catch (IoTimeoutException) { $order[] = 'early'; }
+            try {
+                Loop::get()->waitReadable($earlyReader, 0.005);
+            } catch (IoTimeoutException) {
+                $order[] = 'early';
+            }
         });
         $late = new Task(static function () use ($lateReader, &$order): void {
-            try { Loop::get()->waitReadable($lateReader, 0.03); } catch (IoTimeoutException) { $order[] = 'late'; }
+            try {
+                Loop::get()->waitReadable($lateReader, 0.03);
+            } catch (IoTimeoutException) {
+                $order[] = 'late';
+            }
         });
 
         $loop->run();
@@ -232,7 +265,9 @@ final class IoTimeoutTest extends TestCase
         self::assertSame(Task::COMPLETED, $early->getState());
         self::assertSame(Task::COMPLETED, $late->getState());
         $this->assertNoWaitRegistrations($loop);
-        foreach ([$earlyReader, $earlyWriter, $lateReader, $lateWriter] as $stream) fclose($stream);
+        foreach ([$earlyReader, $earlyWriter, $lateReader, $lateWriter] as $stream) {
+            fclose($stream);
+        }
     }
 
     private function assertNoWaitRegistrations(Loop $loop): void
@@ -247,7 +282,9 @@ final class IoTimeoutTest extends TestCase
         $driverProperty = new ReflectionProperty(Loop::class, 'ioDriver');
         $driver = $driverProperty->getValue($loop);
         foreach (['readers', 'writers'] as $propertyName) {
-            if (!property_exists($driver, $propertyName)) continue;
+            if (!property_exists($driver, $propertyName)) {
+                continue;
+            }
             $property = new ReflectionProperty($driver, $propertyName);
             self::assertSame([], $property->getValue($driver));
         }
@@ -263,7 +300,9 @@ final class IoTimeoutTest extends TestCase
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         self::assertIsArray($pair);
-        foreach ($pair as $stream) stream_set_blocking($stream, false);
+        foreach ($pair as $stream) {
+            stream_set_blocking($stream, false);
+        }
         return $pair;
     }
 }

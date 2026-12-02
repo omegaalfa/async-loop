@@ -108,7 +108,7 @@ final class TimerHeapTest extends TestCase
         });
         // This timer is inserted before the Task starts, so its equal/earlier
         // deadline callback cancels the Task before its wake node is extracted.
-        Loop::get()->after(0, static fn() => $task->cancel());
+        Loop::get()->after(0, static fn () => $task->cancel());
 
         Loop::get()->run();
 
@@ -184,7 +184,7 @@ final class TimerHeapTest extends TestCase
         $loop->run();
 
         self::assertSame(1000, $finallyCount);
-        self::assertSame(1000, count(array_filter($tasks, static fn(Task $task): bool => $task->getState() === Task::CANCELLED)));
+        self::assertSame(1000, count(array_filter($tasks, static fn (Task $task): bool => $task->getState() === Task::CANCELLED)));
         $timers = (new ReflectionProperty(Loop::class, 'timers'))->getValue($loop);
         self::assertTrue($timers->isEmpty());
     }
@@ -203,12 +203,12 @@ final class TimerHeapTest extends TestCase
                 }
             });
         }
-        $loop->after(0, static fn() => $loop->shutdown());
+        $loop->after(0, static fn () => $loop->shutdown());
 
         $loop->run();
 
         self::assertSame(Loop::SHUT_DOWN, $loop->getState());
-        self::assertSame(1000, count(array_filter($tasks, static fn(Task $task): bool => $task->getState() === Task::CANCELLED)));
+        self::assertSame(1000, count(array_filter($tasks, static fn (Task $task): bool => $task->getState() === Task::CANCELLED)));
         self::assertGreaterThan(0, $finallyCount);
         self::assertLessThanOrEqual(256, $finallyCount);
     }

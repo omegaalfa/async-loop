@@ -124,7 +124,7 @@ final class Task
             $current = Fiber::getCurrent();
             if ($current === null) {
                 // Top-level code: drive the loop until this task completes.
-                Loop::get()->run(fn() => $this->isDone());
+                Loop::get()->run(fn () => $this->isDone());
                 if (!in_array($this->getState(), [self::COMPLETED, self::FAILED, self::CANCELLED], true)) {
                     throw new LogicException("Task #{$this->id} did not complete while the loop was running.");
                 }
@@ -218,7 +218,7 @@ final class Task
     {
         $this->waiters = array_values(array_filter(
             $this->waiters,
-            static fn(WaitHandle $candidate): bool => $candidate !== $waiter,
+            static fn (WaitHandle $candidate): bool => $candidate !== $waiter,
         ));
     }
 

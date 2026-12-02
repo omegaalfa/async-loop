@@ -15,7 +15,6 @@ final class TimerNode
         public readonly int $at,
         public readonly int $sequence,
         public ?Closure     $callback,
-    )
-    {
+    ) {
     }
 }

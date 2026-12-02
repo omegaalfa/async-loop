@@ -67,7 +67,9 @@ waits. It is disabled by default to avoid extra `hrtime(true)` calls.
 
 ## Benchmarking overhead
 
-Use the existing isolated benchmark harness with ten rounds and Xdebug disabled:
+The extended benchmark harness used for the measurements below is optional and
+is not part of the tracked package sources. If you have the local benchmark
+scripts available, use ten rounds with Xdebug disabled:
 
 ```sh
 php benchmarks/run.php \
@@ -82,8 +84,8 @@ php benchmarks/run.php \
 validates message count and checksum; it does not create one Task per message.
 For the pre-instrumentation comparison, run the same `channel_100000` scenario
 with `OMEGAALFA_BENCH_SOURCE_DIR` pointing at an extracted baseline `src`
-directory. The five standard cases also have the original pre-change snapshot
-in `benchmarks/results/observability-before.*`.
+directory. Historical benchmark artifacts are local measurement data and are
+not required by the package.
 
 These measurements are host- and PHP-build-specific. Small differences should
 be judged against the ten-round spread; the stats-callback case intentionally

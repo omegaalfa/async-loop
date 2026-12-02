@@ -59,7 +59,9 @@ final class BoundedChannel
         while (true) {
             if (!$this->messages->isEmpty() && $this->receivers !== []) {
                 $receiver = $this->takeReceiver();
-                if ($receiver === null) continue;
+                if ($receiver === null) {
+                    continue;
+                }
                 $this->reserveReceive($receiver, $this->messages->shift());
                 $this->schedule($receiver);
                 continue;
@@ -67,7 +69,9 @@ final class BoundedChannel
 
             if ($this->senders !== [] && $this->occupancy() < $this->capacity) {
                 $sender = $this->takeSender();
-                if ($sender === null) continue;
+                if ($sender === null) {
+                    continue;
+                }
                 if ($this->messages->isEmpty() && $this->receivers !== []) {
                     $receiver = $this->takeReceiver();
                     if ($receiver !== null) {
@@ -95,9 +99,13 @@ final class BoundedChannel
             $id = array_key_first($this->receivers);
             $waiter = $this->receivers[$id];
             unset($this->receivers[$id]);
-            if ($this->receivers === []) $this->receivers = [];
+            if ($this->receivers === []) {
+                $this->receivers = [];
+            }
             $waiter->queueId = null;
-            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
+            if ($waiter->handle?->active && $waiter->state === 'queued') {
+                return $waiter;
+            }
         }
         return null;
     }
@@ -129,9 +137,13 @@ final class BoundedChannel
             $id = array_key_first($this->senders);
             $waiter = $this->senders[$id];
             unset($this->senders[$id]);
-            if ($this->senders === []) $this->senders = [];
+            if ($this->senders === []) {
+                $this->senders = [];
+            }
             $waiter->queueId = null;
-            if ($waiter->handle?->active && $waiter->state === 'queued') return $waiter;
+            if ($waiter->handle?->active && $waiter->state === 'queued') {
+                return $waiter;
+            }
         }
         return null;
     }
@@ -296,11 +308,15 @@ final class BoundedChannel
         if ($waiter->state === 'queued') {
             if ($waiter->direction === 'send') {
                 unset($this->senders[$waiter->queueId]);
-                if ($this->senders === []) $this->senders = [];
+                if ($this->senders === []) {
+                    $this->senders = [];
+                }
                 $waiter->value = null;
             } else {
                 unset($this->receivers[$waiter->queueId]);
-                if ($this->receivers === []) $this->receivers = [];
+                if ($this->receivers === []) {
+                    $this->receivers = [];
+                }
             }
             $waiter->queueId = null;
             $waiter->state = 'cancelled';

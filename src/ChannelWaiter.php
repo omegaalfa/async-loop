@@ -17,8 +17,7 @@ final class ChannelWaiter
         public readonly string         $direction,
         public ?WaitHandle             $handle,
         mixed                          $value = null,
-    )
-    {
+    ) {
         $this->value = $value;
     }
 }
