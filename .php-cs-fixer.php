@@ -1,9 +1,5 @@
 <?php
 
-if (PHP_VERSION_ID > 80399) {
-    putenv('PHP_CS_FIXER_IGNORE_ENV=1');
-}
-
 $finder = PhpCsFixer\Finder::create()
     ->in([__DIR__ . '/src', __DIR__ . '/tests'])
     ->exclude(['vendor', 'coverage']);
