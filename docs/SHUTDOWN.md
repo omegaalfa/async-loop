@@ -1,5 +1,7 @@
 # Event Loop shutdown
 
+[English](SHUTDOWN.md) | [Português Brasil](pt-BR/SHUTDOWN.md)
+
 The Loop has three lifecycle states: `active`, `shutting_down`, and `shut_down`.
 
 - `stop()` interrupts the current `run()` call. The Loop stays `active`; queued callbacks, timers, I/O waits, and tasks remain available to a later `run()`.

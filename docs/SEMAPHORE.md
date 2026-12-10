@@ -1,5 +1,7 @@
 # Semaphore and operation backpressure
 
+[English](SEMAPHORE.md) | [Português Brasil](pt-BR/SEMAPHORE.md)
+
 `Omegaalfa\Loop\Semaphore` limits the number of operations that have acquired a
 slot. Construct it with a positive capacity and run each asynchronous operation
 inside `withPermit()`:

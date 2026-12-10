@@ -1,5 +1,7 @@
 # Loop and primitive statistics
 
+[English](OBSERVABILITY.md) | [Português Brasil](pt-BR/OBSERVABILITY.md)
+
 The diagnostic methods return snapshots made only of scalar values and nested
 arrays. They do not return Tasks, Fibers, closures, streams, heap nodes, or
 mutable queue storage. After the first `Loop::getStats()` call initializes the

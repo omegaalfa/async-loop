@@ -1,5 +1,7 @@
 # I/O driver contract
 
+[English](IO_DRIVERS.md) | [Português Brasil](pt-BR/IO_DRIVERS.md)
+
 `IoDriver` isolates stream multiplexing from task scheduling. A driver registers and removes read/write watches by `(streamId, generation)`, waits for readiness or a monotonic timeout, returns `IoEvent` records, and clears its own references. A generation identifies one exact registration, so a late event cannot resume a replacement or canceled `WaitHandle`.
 
 For task-level deadlines on `waitReadable()` and `waitWritable()`, see [I/O wait timeouts](IO_TIMEOUTS.md). Those deadlines use the Loop timer heap; the driver contract does not change.

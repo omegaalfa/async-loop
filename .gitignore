@@ -1,6 +1,9 @@
 # IDEs and editors
 .idea/
 .vscode/
+.agents/
+.codex/
+.aws/
 *.sublime-project
 *.sublime-workspace
 
@@ -9,6 +12,17 @@
 /vendor-benchmark/
 
 # Composer files
+/composer.lock
+/benchmarks/vendor/
+/benchmarks/composer.lock
+
+# Local audit history and generated benchmark output
+/docs/audit/
+/benchmarks/results/
+
+# Local files unrelated to the package
+/applications.lnk
+/doencas.csv
 
 # Logs and cache
 *.log
@@ -16,11 +30,11 @@ cache/
 tmp/
 temp/
 
-# Sistema operacional
+# Operating system files
 .DS_Store
 Thumbs.db
 
-# Arquivos de configuração de ambiente
+# Environment configuration
 .env
 .env.local
 .env.*.local
@@ -33,25 +47,25 @@ coverage.xml
 /.phpunit.cache/
 /.phpunit.result.cache
 
-# Arquivos gerados
+# Generated files
 autoload.php
 autoload.php.dist
 dump-autoload.php
 
-# Arquivos de build / artefatos
+# Build artifacts
 build/
 dist/
 *.phar
 
-# Arquivos específicos de WSL
+# WSL files
 */lost+found/
 
-# Arquivos de cobertura de testes
+# Coverage files
 coverage/
 *.cov
 *.lcov
 
-# Arquivos de IDE para PHPStan/Psalm
+# Static analysis and mutation-testing caches
 /.phpstan/
 /.psalm/
 /.php-cs-fixer.cache
@@ -59,14 +73,15 @@ coverage/
 infection.log
 infection-summary.log
 
-# Arquivos de lock de outros gerenciadores (se houver)
+# Other package-manager lock files
 package-lock.json
 yarn.lock
 
-# Arquivos específicos de Docker
+# Local Docker overrides
 docker-compose.override.yml
 .env.docker
 
-# Outros temporários
+# Temporary files
 *.swp
 *~
+*:Zone.Identifier
