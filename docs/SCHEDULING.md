@@ -1,5 +1,7 @@
 # Scheduler fairness
 
+[English](SCHEDULING.md) | [Português Brasil](pt-BR/SCHEDULING.md)
+
 Each Loop tick processes at most 256 ready callbacks, 256 due timers, and 256 pending I/O events. These are service quanta, not queue capacities: work stays FIFO in the callback queue, timer-ordered in the heap, or in the driver's event order until a later tick. No item is rejected because of a budget. Keeping separate budgets lets continuously replenished callbacks or zero-delay timers make progress without holding I/O behind a full batch.
 
 An I/O driver may return a large readiness batch. The Loop retains that batch and checks each event's active `WaitHandle` generation when dispatching it. Cancellation and shutdown invalidate handles, so stale events are discarded. `stop()` leaves pending events for a later `run()`; shutdown clears them.

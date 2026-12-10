@@ -1,0 +1,52 @@
+# Development-only files remain in Git but are omitted from release archives.
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/.php-cs-fixer.php export-ignore
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/tests export-ignore
+/tools export-ignore
+/benchmarks export-ignore
+/infection.json5 export-ignore
+/phpstan.neon export-ignore
+/phpunit.xml.dist export-ignore
+/phpunit.xml export-ignore
+
+# Composer archive can include local files ignored by Git.
+/vendor export-ignore
+/vendor-benchmark export-ignore
+/node_modules export-ignore
+/.idea export-ignore
+/.vscode export-ignore
+/.agents export-ignore
+/.codex export-ignore
+/.aws export-ignore
+/.php-cs-fixer.cache export-ignore
+/.phpunit.result.cache export-ignore
+/.psalm export-ignore
+/build export-ignore
+/dist export-ignore
+/cache export-ignore
+/tmp export-ignore
+/temp export-ignore
+/.env export-ignore
+/.env.* export-ignore
+/*.phar export-ignore
+/*.log export-ignore
+/*:Zone.Identifier export-ignore
+
+# Local audit history must never be shipped, even if accidentally tracked.
+/docs/audit export-ignore
+/composer.lock export-ignore
+/applications.lnk export-ignore
+/doencas.csv export-ignore
+/async-loop-fixes.patch export-ignore
+/infection.log export-ignore
+/infection-summary.log export-ignore
+/coverage export-ignore
+/coverage.xml export-ignore
+/junit.xml export-ignore
+/.phpunit.cache export-ignore
+/.phpstan export-ignore
+/.infection export-ignore

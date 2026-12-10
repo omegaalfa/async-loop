@@ -1,64 +1,86 @@
 # Async Loop
 
-Um event loop cooperativo para PHP. Ele executa várias tarefas no mesmo
-processo usando Fibers e suspende cada tarefa quando ela espera por um timer,
-por outra tarefa ou pela prontidão de um stream.
+[English](README.md) | [Português (Brasil)](README.pt-BR.md)
 
-O objetivo é permitir que operações que passam parte do tempo esperando
-compartilhem o processo sem criar uma thread por operação. O Loop não executa
-PHP em paralelo: enquanto uma tarefa roda código PHP normal, as outras esperam
-até que ela termine ou chegue a um ponto de suspensão.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
+  <img src="docs/assets/banner-light.svg" alt="Async Loop — cooperative concurrency for PHP" width="1280" height="360">
+</picture>
 
-> **Importante:** a biblioteca não transforma uma função bloqueante em
-> assíncrona. `sleep()`, consultas síncronas, `file_get_contents()` ou qualquer
-> função que bloqueie o processo também param o event loop durante sua execução.
+[![CI](https://github.com/omegaalfa/async-loop/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/omegaalfa/async-loop/actions/workflows/ci.yaml)
+[![Packagist](https://img.shields.io/packagist/v/omegaalfa/async-loop?style=flat&color=087969)](https://packagist.org/packages/omegaalfa/async-loop)
+[![PHP](https://img.shields.io/packagist/dependency-v/omegaalfa/async-loop/php?style=flat&color=087969)](https://packagist.org/packages/omegaalfa/async-loop)
+[![Declared license](https://img.shields.io/packagist/l/omegaalfa/async-loop?style=flat&color=087969)](#license)
 
-## Índice
+A cooperative event loop for PHP. It runs multiple tasks in the same
+process using Fibers and suspends each task while it waits for a timer,
+another task, or stream readiness.
 
-- [Instalação](#instalação)
-- [Primeira execução](#primeira-execução)
-- [Como pensar em tarefas e Fibers](#como-pensar-em-tarefas-e-fibers)
-- [Criar tarefas e coletar resultados](#criar-tarefas-e-coletar-resultados)
-- [Suspender e retomar tarefas](#suspender-e-retomar-tarefas)
+The goal is to let operations that spend part of their time waiting
+share the process without creating one thread per operation. The Loop does not run
+PHP in parallel: while one task runs ordinary PHP code, the others wait
+until it finishes or reaches a suspension point.
+
+> **Important:** the library does not turn a blocking function into an
+> asynchronous one. `sleep()`, synchronous queries, `file_get_contents()`, or any
+> function that blocks the process also stops the event loop while it runs.
+
+## Features
+
+- Fiber-based Tasks with results, exceptions, and cooperative cancellation.
+- Monotonic timers and read/write waits with optional timeouts.
+- `Semaphore` to limit active operations and `BoundedChannel` for backpressure.
+- Automatic selection of `Io\Poll` when available, falling back to `stream_select()`.
+- Scalar metrics in `getStats()` and optional detailed I/O measurements.
+
+## Contents
+
+- [Installation](#installation)
+- [First run](#first-run)
+- [Understanding tasks and Fibers](#understanding-tasks-and-fibers)
+- [Creating tasks and collecting results](#creating-tasks-and-collecting-results)
+- [Suspending and resuming tasks](#suspending-and-resuming-tasks)
 - [Timers](#timers)
-- [Esperar por I/O](#esperar-por-io)
-- [Timeouts de I/O](#timeouts-de-io)
-- [Limitar concorrência com Semaphore](#limitar-concorrência-com-semaphore)
-- [Backpressure com BoundedChannel](#backpressure-com-boundedchannel)
-- [Erros e falhas não aguardadas](#erros-e-falhas-não-aguardadas)
-- [Cancelar uma tarefa](#cancelar-uma-tarefa)
-- [Parar e encerrar o Loop](#parar-e-encerrar-o-loop)
-- [Estados](#estados)
-- [Callbacks e fairness](#callbacks-e-fairness)
-- [Observabilidade](docs/OBSERVABILITY.md)
-- [Streams, drivers e portabilidade](#streams-drivers-e-portabilidade)
-- [O que o Loop não faz](#o-que-o-loop-não-faz)
-- [Problemas comuns](#problemas-comuns)
-- [API de referência](#api-de-referência)
-- [Testes e benchmarks](#testes-e-benchmarks)
-- [Documentação complementar](#documentação-complementar)
+- [Waiting for I/O](#waiting-for-io)
+- [I/O timeouts](#io-timeouts)
+- [Limiting concurrency with Semaphore](#limiting-concurrency-with-semaphore)
+- [Backpressure with BoundedChannel](#backpressure-with-boundedchannel)
+- [Errors and unawaited failures](#errors-and-unawaited-failures)
+- [Cancelling a task](#cancelling-a-task)
+- [Stopping and shutting down the Loop](#stopping-and-shutting-down-the-loop)
+- [States](#states)
+- [Callbacks and fairness](#callbacks-and-fairness)
+- [Observability](docs/OBSERVABILITY.md)
+- [Streams, drivers, and portability](#streams-drivers-and-portability)
+- [What the Loop does not do](#what-the-loop-does-not-do)
+- [Common problems](#common-problems)
+- [API reference](#api-reference)
+- [Tests and benchmarks](#tests-and-benchmarks)
+- [Further documentation](#further-documentation)
+- [License](#license)
 
-## Instalação
+## Installation
 
-O pacote requer PHP 8.1 ou superior e não exige extensões de runtime adicionais.
-Quando a API nativa `Io\\Poll` está disponível no PHP 8.6, o Loop seleciona
-automaticamente esse backend. Em versões anteriores ou builds sem essa API,
-usa o `StreamSelectDriver` como fallback.
+The package requires PHP 8.1 or later and no additional runtime extensions.
+When the native `Io\Poll` API is available in PHP 8.6, the Loop automatically
+selects that backend. On earlier versions or builds without this API,
+it falls back to `StreamSelectDriver`.
 
 ```sh
 composer require omegaalfa/async-loop
 ```
 
-Página do pacote: [Packagist](https://packagist.org/packages/omegaalfa/async-loop).
-Após a publicação, o comando acima instala a versão estável mais recente.
+Package page: [Packagist](https://packagist.org/packages/omegaalfa/async-loop).
+After publication, the command above installs the latest stable version.
 
-Em um checkout do repositório:
+In a repository checkout:
 
 ```sh
 composer install
 ```
 
-Todos os exemplos abaixo começam com o autoloader do Composer:
+All examples below begin with the Composer autoloader:
 
 ```php
 <?php
@@ -66,80 +88,91 @@ Todos os exemplos abaixo começam com o autoloader do Composer:
 require __DIR__ . '/vendor/autoload.php';
 ```
 
-As funções auxiliares estão no namespace `Omegaalfa\Loop`. As classes públicas
-principais são `Loop`, `Task`, `Semaphore` e `BoundedChannel`, também nesse
+The helper functions are in the `Omegaalfa\Loop` namespace. The main public
+classes are `Loop`, `Task`, `Semaphore`, and `BoundedChannel`, also in that
 namespace.
 
-### Prontidão para produção
+### Production readiness
 
-O pacote não possui dependências obrigatórias além do PHP `^8.1`. O backend
-`Io\Poll` é usado automaticamente quando está disponível no PHP 8.6; no PHP
-8.1–8.5, o `StreamSelectDriver` é usado como fallback. As dependências de
-PHPUnit, PHPStan e Infection são apenas de desenvolvimento e não são instaladas
-por consumidores em produção.
+The package has no mandatory dependencies beyond PHP `^8.1`. The
+`Io\Poll` backend is used automatically when available in PHP 8.6; on PHP
+8.1–8.5, `StreamSelectDriver` is the fallback. PHPUnit, PHPStan, and Infection
+are development dependencies only and are not installed
+for production consumers.
 
-## Primeira execução
+## First run
 
-Este programa cria duas tarefas. Cada uma espera por um timer assíncrono. A
-espera de uma tarefa permite que a outra avance:
+Save this as `example.php` next to `vendor/` and run `php example.php`.
+The two tasks share the process while waiting for their timers:
 
 ```php
 <?php
+
+declare(strict_types=1);
 
 require __DIR__ . '/vendor/autoload.php';
 
 use function Omegaalfa\Loop\async;
 use function Omegaalfa\Loop\awaitAll;
 use function Omegaalfa\Loop\delay;
-use function Omegaalfa\Loop\run;
-
-$result = run(static function (): array {
-    $first = async(static function (): string {
-        delay(0.05);
-        return 'primeira';
-    });
-
-    $second = async(static function (): string {
-        delay(0.02);
-        return 'segunda';
-    });
-
-    return awaitAll($first, $second);
+$first = async(static function (): string {
+    delay(0.05);
+    return 'primeira';
 });
-
-var_export($result);
+$second = async(static function (): string {
+    delay(0.02);
+    return 'segunda';
+});
+echo implode(', ', awaitAll($first, $second)), PHP_EOL;
 ```
 
-`run()` cria uma tarefa principal e aguarda seu resultado. Quando essa tarefa
-aguarda outras tarefas, suas Fibers são suspensas e o Loop pode executar as
-demais.
+Output: `primeira, segunda`. Results follow the argument order, even
+if the second task finishes before the first.
 
-## Como pensar em tarefas e Fibers
+`run()` creates a main task and waits for its result. When that task
+waits for other tasks, their Fibers are suspended and the Loop can run
+the remaining tasks.
 
-Uma **Task** representa uma unidade de trabalho. Ao criar uma Task, ela é
-colocada na fila do Loop. Ela não começa a executar dentro do construtor. O
-Loop começa a tarefa em um ciclo posterior.
+## Understanding tasks and Fibers
 
-Uma **Fiber** é o recurso do PHP que permite suspender uma pilha de chamadas e
-retomá-la depois no mesmo processo. Você normalmente não precisa criar ou
-retomar Fibers diretamente: a classe `Task` e as funções auxiliares fazem isso.
+A **Task** represents a unit of work. Creating a Task places it
+in the Loop queue. It does not start running inside the constructor. The
+Loop starts the task in a later cycle.
 
-Uma tarefa pode, por exemplo:
+A **Fiber** is the PHP feature that lets you suspend a call stack and
+resume it later in the same process. You normally do not need to create or
+resume Fibers directly: the `Task` class and helper functions do that.
 
-1. executar código PHP;
-2. chamar `delay()`, `pause()`, `await()` ou uma espera de I/O;
-3. suspender sua Fiber;
-4. deixar o Loop executar outra tarefa;
-5. continuar da linha seguinte quando a espera terminar.
+A task can, for example:
 
-Esse modelo é cooperativo. Se uma tarefa entrar em um laço infinito ou fizer
-uma operação síncrona demorada sem suspender, o Loop não pode interrompê-la.
+1. run PHP code;
+2. call `delay()`, `pause()`, `await()`, or an I/O wait;
+3. suspend its Fiber;
+4. let the Loop run another task;
+5. continue from the next line when the wait ends.
 
-## Criar tarefas e coletar resultados
+```mermaid
+flowchart LR
+    A[Queued Task] --> B[Running Fiber]
+    B --> C{Cooperative wait}
+    C --> D[Timer]
+    C --> E[I/O readiness]
+    C --> F[Another Task or synchronization]
+    D --> G[Resumption queue]
+    E --> G
+    F --> G
+    G --> B
+    B --> H[Result or exception]
+```
+
+This model is cooperative. If a task enters an infinite loop or performs
+a lengthy synchronous operation without suspending, the Loop cannot interrupt it.
+
+## Creating tasks and collecting results
 
 ### `async()`
 
-`async(callable $fn): Task` cria e agenda uma tarefa:
+`async(callable $fn): Task` creates and schedules a task:
 
 ```php
 use function Omegaalfa\Loop\async;
@@ -151,9 +184,9 @@ $task = async(static function (): int {
 });
 ```
 
-O valor retornado pelo callback torna-se o resultado da tarefa.
+The callback's return value becomes the task result.
 
-Também é possível instanciar a classe:
+You can also instantiate the class:
 
 ```php
 use Omegaalfa\Loop\Task;
@@ -163,8 +196,8 @@ $task = new Task(static fn(): string => 'pronto');
 
 ### `await()`
 
-`await(Task $task): mixed` espera a tarefa terminar e devolve seu resultado.
-Se a tarefa falhou, `await()` lança a exceção original:
+`await(Task $task): mixed` waits for the task to finish and returns its result.
+If the task failed, `await()` throws the original exception:
 
 ```php
 use function Omegaalfa\Loop\async;
@@ -174,10 +207,10 @@ $task = async(static fn(): string => 'resultado');
 $value = await($task);
 ```
 
-No código principal, fora de uma Fiber, `await()` dirige o Loop até a tarefa
-esperada terminar. Dentro de uma Task, ele suspende somente a Fiber atual.
+In main code, outside a Fiber, `await()` drives the Loop until the awaited
+task finishes. Inside a Task, it suspends only the current Fiber.
 
-Use `await()` dentro de uma tarefa quando precisar do resultado de outra:
+Use `await()` inside a task when you need another task's result:
 
 ```php
 $child = async(static function (): string {
@@ -193,14 +226,14 @@ $parent = async(static function () use ($child): string {
 $value = await($parent);
 ```
 
-Não chame `await()` de dentro de um callback comum do Loop: callbacks não rodam
-em uma Task/Fiber, e iniciar um `run()` aninhado não é suportado.
+Do not call `await()` inside an ordinary Loop callback: callbacks do not run
+in a Task/Fiber, and starting a nested `run()` is not supported.
 
 ### `awaitAll()`
 
-`awaitAll(Task ...$tasks): array` aguarda o grupo dentro de uma Task agregadora,
-mantendo uma única execução do Loop no contexto top-level. Devolve os resultados
-na mesma ordem e com as mesmas chaves dos argumentos:
+`awaitAll(Task ...$tasks): array` waits for the group inside an aggregator Task,
+keeping a single Loop execution in the top-level context. It returns results
+in the same order and with the same keys as the arguments:
 
 ```php
 $tasks = [];
@@ -214,36 +247,36 @@ foreach ([10, 20, 30] as $number) {
 $values = awaitAll(...$tasks); // [20, 40, 60]
 ```
 
-Se uma tarefa falhar, `awaitAll()` continua aguardando e observando as demais;
-depois propaga a primeira exceção na ordem dos argumentos. Tarefas irmãs não são
-canceladas automaticamente. Cancelar a Task que está chamando `awaitAll()` cancela
-sua espera, mas o grupo continua observando as Tasks filhas, que também não são
-canceladas. Isso evita deixar falhas posteriores sem observação. O grupo usa uma
-Task/Fiber agregadora adicional. Se o programa precisar tratar todas as falhas
-individualmente, faça `try/catch` dentro de cada tarefa.
+If a task fails, `awaitAll()` continues waiting for and observing the others;
+it then propagates the first exception in argument order. Sibling tasks are not
+cancelled automatically. Cancelling the Task calling `awaitAll()` cancels
+its wait, but the group continues observing the child Tasks, which are also not
+cancelled. This prevents later failures from going unobserved. The group uses
+one additional aggregator Task/Fiber. If the program needs to handle every failure
+individually, use `try/catch` inside each task.
 
-### Inspecionar uma Task
+### Inspecting a Task
 
 ```php
-$task->getId();      // identificador numérico
-$task->getState();   // estado atual
-$task->isDone();     // true nos estados completed, failed ou cancelled
-$task->getError();   // Throwable ou null
+$task->getId();      // numeric identifier
+$task->getState();   // current state
+$task->isDone();     // true in completed, failed, or cancelled states
+$task->getError();   // Throwable or null
 ```
 
-Esses métodos servem para diagnóstico. Para receber o resultado ou a exceção,
-prefira `await()`.
+These methods are for diagnostics. To receive the result or exception,
+prefer `await()`.
 
-## Suspender e retomar tarefas
+## Suspending and resuming tasks
 
-As esperas abaixo só podem ser chamadas dentro de uma Task, pois precisam de
-uma Fiber atual.
+The waits below can only be called inside a Task because they require
+a current Fiber.
 
-### `delay()` e `sleep()`
+### `delay()` and `sleep()`
 
-`delay(float $seconds): void` e `Loop::sleep(float $seconds): void` suspendem a
-tarefa atual até o timer vencer. O processo não fica dormindo: o Loop pode
-executar outra tarefa durante esse intervalo.
+`delay(float $seconds): void` and `Loop::sleep(float $seconds): void` suspend the
+current task until the timer expires. The process does not sleep: the Loop can
+run another task during that interval.
 
 ```php
 use function Omegaalfa\Loop\delay;
@@ -255,14 +288,14 @@ $task = async(static function (): void {
 });
 ```
 
-Os prazos são medidos com relógio monotônico (`hrtime()`), que não depende de
-ajustes do relógio civil do sistema. O timer define quando a tarefa pode
-continuar; carga do processo e do sistema podem atrasar a retomada.
+Deadlines are measured with a monotonic clock (`hrtime()`), which does not depend on
+adjustments to the system wall clock. The timer determines when the task can
+continue; process and system load may delay resumption.
 
 ### `pause()`
 
-`pause(): void` suspende a tarefa e a coloca de volta no fluxo cooperativo do
-Loop, sem esperar um intervalo de tempo:
+`pause(): void` suspends the task and puts it back into the Loop's cooperative
+execution flow without waiting for a time interval:
 
 ```php
 use function Omegaalfa\Loop\pause;
@@ -270,17 +303,17 @@ use function Omegaalfa\Loop\pause;
 $task = async(static function (): void {
     for ($i = 0; $i < 100; $i++) {
         processarUmItem($i);
-        pause(); // permite que outras tarefas avancem
+        pause(); // lets other tasks make progress
     }
 });
 ```
 
-`pause()` não torna o processamento paralelo. Ela apenas cede a execução.
+`pause()` does not make processing parallel. It only yields execution.
 
 ## Timers
 
-`Loop::after(float $seconds, Closure $callback): void` agenda um callback para
-uma execução futura:
+`Loop::after(float $seconds, Closure $callback): void` schedules a callback for
+future execution:
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -292,9 +325,9 @@ $loop->after(1.0, static function (): void {
 $loop->run();
 ```
 
-O callback é executado pelo Loop, mas não dentro de uma Task. Portanto, ele não
-pode chamar `delay()`, `pause()` nem `await()` diretamente. Se precisar de uma
-operação suspensível, crie uma Task:
+The callback is executed by the Loop, but not inside a Task. It therefore cannot
+call `delay()`, `pause()`, or `await()` directly. If you need an operation
+that can suspend, create a Task:
 
 ```php
 $loop->after(1.0, static function (): void {
@@ -306,17 +339,17 @@ $loop->after(1.0, static function (): void {
 $loop->run();
 ```
 
-O timer de callback de `after()` não possui hoje um identificador público para
-cancelamento individual. Timers usados por `sleep()` são associados à Task e
-são removidos quando ela é cancelada. `shutdown()` limpa todos os timers
-pendentes do Loop.
+The `after()` callback timer currently has no public identifier for
+individual cancellation. Timers used by `sleep()` are associated with the Task and
+removed when it is cancelled. `shutdown()` clears all pending
+Loop timers.
 
-## Esperar por I/O
+## Waiting for I/O
 
-O driver padrão usa a API nativa de polling do PHP 8.6 quando ela está
-disponível. Em outros builds, o Loop seleciona automaticamente o
-`StreamSelectDriver`. As operações `waitReadable()` e `waitWritable()` suspendem
-a Task até o stream indicar prontidão:
+The default driver uses PHP 8.6's native polling API when it is
+available. On other builds, the Loop automatically selects
+`StreamSelectDriver`. The `waitReadable()` and `waitWritable()` operations suspend
+the Task until the stream signals readiness:
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -327,7 +360,7 @@ $task = async(static function () use ($socket): string {
 });
 ```
 
-Exemplo completo com um par de sockets locais:
+Complete example with a local socket pair:
 
 ```php
 <?php
@@ -369,23 +402,23 @@ fclose($reader);
 fclose($writer);
 ```
 
-Esse exemplo usa `stream_socket_pair()` e requer que o PHP tenha suporte a
-sockets e a pares locais no sistema operacional. A biblioteca em si não exige
-a extensão `sockets` para Tasks e timers.
+This example uses `stream_socket_pair()` and requires PHP support for
+sockets and local pairs on the operating system. The library itself does not require
+the `sockets` extension for Tasks and timers.
 
-No uso real, prontidão não significa que uma leitura arbitrariamente grande
-será concluída em uma chamada. Use streams não bloqueantes, verifique o valor
-de retorno de `fread()`/`fwrite()` e repita a operação quando necessário.
-Somente uma Task pode aguardar leitura do mesmo stream por vez; o mesmo vale
-para a espera de escrita. A biblioteca não fecha streams fornecidos pela
-aplicação.
+In real use, readiness does not mean an arbitrarily large read
+will complete in one call. Use nonblocking streams, check the return
+value of `fread()`/`fwrite()`, and repeat the operation when necessary.
+Only one Task can wait to read from the same stream at a time; the same applies
+to write waits. The library does not close streams supplied by
+the application.
 
-Funções equivalentes estão disponíveis: `readable($stream)` e
-`writable($stream)`. Elas não aceitam timeout.
+Equivalent functions are available: `readable($stream)` and
+`writable($stream)`. They do not accept a timeout.
 
-## Timeouts de I/O
+## I/O timeouts
 
-As chamadas do Loop aceitam um timeout opcional em segundos:
+The Loop calls accept an optional timeout in seconds:
 
 ```php
 use Omegaalfa\Loop\IoTimeoutException;
@@ -395,37 +428,37 @@ $task = async(static function () use ($socket): ?string {
     try {
         Loop::get()->waitReadable($socket, 0.5);
     } catch (IoTimeoutException) {
-        return null; // nenhum dado chegou em meio segundo
+        return null; // no data arrived within half a second
     }
     return (string) fread($socket, 4096);
 });
 ```
 
-- Omitir o argumento ou passar `null` mantém a espera sem prazo.
-- `0` é válido e significa que o timeout vence imediatamente se a espera não
-  tiver sido concluída antes do processamento do timer.
-- Valores negativos, `INF`, `-INF`, `NAN` e prazos fora do intervalo monotônico
-  suportado lançam `InvalidArgumentException`.
-- Quando o timeout vence, `IoTimeoutException` é lançada no ponto da espera.
-  Capture-a na tarefa se for uma condição esperada; caso contrário, a Task
-  termina como `failed`.
+- Omitting the argument or passing `null` leaves the wait without a deadline.
+- `0` is valid and means the timeout expires immediately if the wait has not
+  completed before the timer is processed.
+- Negative values, `INF`, `-INF`, `NAN`, and deadlines outside the supported
+  monotonic range throw `InvalidArgumentException`.
+- When the timeout expires, `IoTimeoutException` is thrown at the wait point.
+  Catch it in the task if this is an expected condition; otherwise, the Task
+  ends as `failed`.
 
-Prontidão, timeout e cancelamento disputam a mesma espera. Somente a primeira
-conclusão processada é entregue. A espera vencida remove seu timer ou registro
-de I/O correspondente; eventos atrasados não retomam a Fiber novamente.
+Readiness, timeout, and cancellation compete for the same wait. Only the first
+completion processed is delivered. The completed wait removes its corresponding
+timer or I/O registration; late events do not resume the Fiber again.
 
-## Limitar concorrência com Semaphore
+## Limiting concurrency with Semaphore
 
-`Semaphore` limita operações ativas. Quando não há uma vaga, a Task suspende em
-uma fila FIFO sem bloquear o processo:
+`Semaphore` limits active operations. When no permit is available, the Task suspends in
+a FIFO queue without blocking the process:
 
-`buscarComClienteAssincrono()` abaixo representa uma função da sua aplicação:
-ela precisa esperar cooperativamente pelo resultado da rede antes de retornar.
+`buscarComClienteAssincrono()` below represents a function in your application:
+it must wait cooperatively for the network result before returning.
 
 ```php
 use Omegaalfa\Loop\Semaphore;
 
-$connections = new Semaphore(20); // até 20 operações dentro do callback
+$connections = new Semaphore(20); // up to 20 operations inside the callback
 $tasks = [];
 
 foreach ($urls as $url) {
@@ -439,32 +472,32 @@ foreach ($urls as $url) {
 $responses = awaitAll(...$tasks);
 ```
 
-O callback passado a `withPermit()` deve abranger a vida inteira da operação
-limitada. Se ele iniciar trabalho que continue depois de retornar, a vaga será
-liberada cedo demais para limitar esse trabalho.
+The callback passed to `withPermit()` must cover the entire lifetime of the
+limited operation. If it starts work that continues after it returns, the permit
+will be released too early to limit that work.
 
-O slot é liberado automaticamente em `finally` após retorno, exceção ou
-cancelamento cooperativo. `close()` impede novas aquisições e faz tarefas que
-estão aguardando receber `SemaphoreClosedException`. Operações que já possuem
-uma vaga podem terminar ou limpar seus recursos. `close()` é idempotente.
+The permit is released automatically in `finally` after a return, exception, or
+cooperative cancellation. `close()` prevents new acquisitions and causes waiting
+tasks to receive `SemaphoreClosedException`. Operations that already hold
+a permit can finish or clean up their resources. `close()` is idempotent.
 
 ```php
 $semaphore->close();
 ```
 
-O semáforo não limita quantas Tasks já foram criadas nem o tamanho da fila de
-Tasks ou de aguardantes do próprio semáforo. Para limitar memória, controle
-também a admissão de trabalho na aplicação, por exemplo criando novas Tasks
-somente quando um resultado anterior for consumido.
+The semaphore does not limit how many Tasks have already been created or the size of
+the Task queue or the semaphore's own waiter queue. To limit memory, also control
+work admission in the application, for example by creating new Tasks
+only when a previous result has been consumed.
 
-Métricas simples estão disponíveis em `getActiveCount()`, `getWaitingCount()`
-e `isClosed()`.
+Simple metrics are available through `getActiveCount()`, `getWaitingCount()`,
+and `isClosed()`.
 
-## Backpressure com BoundedChannel
+## Backpressure with BoundedChannel
 
-`Semaphore` limita quantas operações entram em uma região crítica. Ele não
-limita quantas Tasks a aplicação já criou. Para desacoplar quem produz valores
-de um conjunto fixo de consumidores, use `BoundedChannel`:
+`Semaphore` limits how many operations enter a critical section. It does not
+limit how many Tasks the application has already created. To decouple value
+producers from a fixed set of consumers, use `BoundedChannel`:
 
 ```php
 use Omegaalfa\Loop\BoundedChannel;
@@ -476,7 +509,7 @@ $channel = new BoundedChannel(100);
 
 $producer = async(static function () use ($channel): void {
     foreach ($items as $item) {
-        $channel->send($item); // suspende se os 100 espaços estiverem ocupados
+        $channel->send($item); // suspends if all 100 slots are occupied
     }
     $channel->close();
 });
@@ -489,7 +522,7 @@ for ($worker = 0; $worker < 8; $worker++) {
                 process($channel->receive());
             }
         } catch (ChannelClosedException) {
-            // O produtor fechou o canal e todos os valores foram processados.
+            // The producer closed the channel and all values have been processed.
         }
     });
 }
@@ -497,22 +530,22 @@ for ($worker = 0; $worker < 8; $worker++) {
 awaitAll($producer, ...$workers);
 ```
 
-Esse padrão cria um número fixo de Tasks consumidoras em vez de criar uma Task
-para cada item. A fila de mensagens nunca passa da capacidade. Se ela encher,
-os produtores suspendem até um consumidor abrir espaço. Isso controla a fila de
-mensagens, mas ainda cabe à aplicação limitar quantos produtores cria.
+This pattern creates a fixed number of consumer Tasks instead of creating a Task
+for each item. The message queue never exceeds its capacity. If it fills up,
+producers suspend until a consumer frees space. This controls the message
+queue, but the application must still limit how many producers it creates.
 
-Mensagens aceitas antes de `close()` são preservadas e podem ser drenadas.
-Envios que ainda aguardam capacidade falham com `ChannelClosedException`;
-recebimentos falham com a mesma exceção somente depois que o canal fechado
-fica vazio. Cancelar um consumidor após uma mensagem ter sido reservada devolve
-essa mensagem ao início da fila. O contrato completo está em
+Messages accepted before `close()` are preserved and can be drained.
+Sends still waiting for capacity fail with `ChannelClosedException`;
+receives fail with the same exception only after the closed channel
+becomes empty. Cancelling a consumer after a message has been reserved returns
+that message to the front of the queue. The full contract is in
 [BOUNDED_CHANNEL.md](docs/BOUNDED_CHANNEL.md).
 
-## Erros e falhas não aguardadas
+## Errors and unawaited failures
 
-Uma exceção não capturada pelo callback de uma Task é guardada nessa Task e seu
-estado passa a `failed`. Ao chamar `await()`, a exceção original é lançada:
+An exception not caught by a Task callback is stored in that Task and its
+state becomes `failed`. Calling `await()` throws the original exception:
 
 ```php
 $task = async(static function (): never {
@@ -526,18 +559,18 @@ try {
 }
 ```
 
-Uma Task que falha e nunca é aguardada não é ignorada silenciosamente. Quando o
-Loop chega a um ponto em que não há trabalho para executar, ele lança uma
-`LogicException` de diagnóstico com a falha original como exceção anterior.
-Por isso, mantenha referências às Tasks importantes e aguarde seus resultados.
+A Task that fails and is never awaited is not silently ignored. When the
+Loop reaches a point where there is no work to execute, it throws a
+diagnostic `LogicException` with the original failure as its previous exception.
+Keep references to important Tasks and await their results.
 
-Erros de `IoDriver`, como `StreamClosedException` ou `StreamSelectException`,
-são entregues à Task que estava aguardando o stream. Ela pode capturar a
-exceção ao redor de `waitReadable()`/`waitWritable()`.
+`IoDriver` errors, such as `StreamClosedException` or `StreamSelectException`,
+are delivered to the Task that was waiting on the stream. It can catch the
+exception around `waitReadable()`/`waitWritable()`.
 
-## Cancelar uma tarefa
+## Cancelling a task
 
-`Task::cancel(): bool` solicita cancelamento cooperativo:
+`Task::cancel(): bool` requests cooperative cancellation:
 
 ```php
 <?php
@@ -552,12 +585,12 @@ use function Omegaalfa\Loop\delay;
 $task = async(static function (): void {
     try {
         while (true) {
-            // Substitua pela próxima etapa curta do seu trabalho.
+            // Replace with the next short step of your work.
             echo "processando...\n";
             delay(1.0);
         }
     } finally {
-        // Libere aqui os recursos que esta tarefa abriu.
+        // Release resources opened by this task here.
         echo "limpeza executada\n";
     }
 });
@@ -575,29 +608,29 @@ try {
 await($canceller);
 ```
 
-O método retorna `true` quando aceita uma solicitação e `false` se a tarefa já
-terminou ou já tinha um cancelamento solicitado. Se a tarefa estiver suspensa
-em uma espera do Loop, o registro é removido e `TaskCancelled` é entregue à
-Fiber. Isso permite que blocos `finally` executem. Se estiver executando PHP
-síncrono, o cancelamento só é observado no próximo ponto cooperativo; o Loop
-não interrompe uma função bloqueante.
+The method returns `true` when it accepts a request and `false` if the task has
+already finished or cancellation was already requested. If the task is suspended
+in a Loop wait, the registration is removed and `TaskCancelled` is delivered to the
+Fiber. This allows `finally` blocks to run. If it is running synchronous PHP,
+cancellation is only observed at the next cooperative point; the Loop
+does not interrupt a blocking function.
 
-Uma tarefa pode capturar `TaskCancelled`; se fizer isso, pode continuar e até
-terminar como `completed`. Se a exceção sair do callback, o estado final será
-`cancelled`. `await()` em uma tarefa cancelada lança `TaskCancelled`.
+A task can catch `TaskCancelled`; if it does, it can continue and even
+finish as `completed`. If the exception leaves the callback, the final state is
+`cancelled`. `await()` on a cancelled task throws `TaskCancelled`.
 
-Cancelar uma tarefa não cancela automaticamente outras tarefas que ela esteja
-aguardando. Esperas obsoletas de timer, I/O, semáforo ou outra Task são
-invalidadas para impedir retomadas duplicadas.
+Cancelling a task does not automatically cancel other tasks it is
+awaiting. Stale timer, I/O, semaphore, or other Task waits are
+invalidated to prevent duplicate resumptions.
 
-## Parar e encerrar o Loop
+## Stopping and shutting down the Loop
 
-O Loop é um singleton por processo, acessado por `Loop::get()`.
+The Loop is a per-process singleton, accessed through `Loop::get()`.
 
-### `stop()` é temporário
+### `stop()` is temporary
 
-`stop()` faz a chamada atual a `run()` retornar. O Loop permanece ativo e pode
-ser executado novamente. Tarefas, timers e callbacks pendentes são preservados:
+`stop()` makes the current `run()` call return. The Loop remains active and can
+run again. Pending tasks, timers, and callbacks are preserved:
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -606,68 +639,68 @@ $loop = Loop::get();
 $loop->defer(static fn() => $loop->stop());
 $loop->defer(static fn() => print "continua pendente\n");
 
-$loop->run(); // interrompe após o callback que solicitou stop
-$loop->run(); // continua o trabalho pendente
+$loop->run(); // stops after the callback that requested stop
+$loop->run(); // continues pending work
 ```
 
-### `shutdown()` é definitivo
+### `shutdown()` is permanent
 
-`shutdown()` inicia encerramento terminal: descarta callbacks e timers
-pendentes, remove observadores de I/O e solicita cancelamento cooperativo das
-Tasks ativas. As Tasks podem executar `finally` e suspender para limpeza
-assíncrona. Depois que todas terminarem, o Loop passa a `shut_down` e não pode
-ser executado novamente.
+`shutdown()` starts terminal shutdown: it discards pending callbacks and timers,
+removes I/O watchers, and requests cooperative cancellation of
+active Tasks. Tasks can execute `finally` and suspend for asynchronous
+cleanup. Once all of them finish, the Loop becomes `shut_down` and cannot
+run again.
 
 ```php
 $loop = Loop::get();
 $loop->shutdown();
 ```
 
-Chamadas repetidas a `shutdown()` não têm efeito adicional. Chamadas posteriores
-a `run()`, criação de Tasks, `defer()` ou agendamento público com `after()` são
-rejeitadas. O Loop não fecha streams externos.
+Repeated `shutdown()` calls have no additional effect. Subsequent calls
+to `run()`, Task creation, `defer()`, or public scheduling with `after()` are
+rejected. The Loop does not close external streams.
 
-Se `shutdown()` for chamado de dentro de uma Task, callback ou timer, ele inicia
-o encerramento e a execução atual retorna normalmente ao Loop, que conduz a
-limpeza. Não há encerramento forçado nem prazo máximo: código síncrono bloqueante,
-uma Task que captura cancelamento ou uma limpeza que nunca termina pode atrasar
-ou impedir o encerramento.
+If `shutdown()` is called from inside a Task, callback, or timer, it starts
+shutdown and the current execution returns normally to the Loop, which drives
+cleanup. There is no forced termination or maximum deadline: blocking synchronous code,
+a Task that catches cancellation, or cleanup that never finishes can delay
+or prevent shutdown.
 
-O estado pode ser consultado com `Loop::getState()`: `active`, `shutting_down`
-ou `shut_down`.
+You can query the state with `Loop::getState()`: `active`, `shutting_down`,
+or `shut_down`.
 
-Não há dependência obrigatória de `pcntl`. Integração com sinais do sistema
-operacional não faz parte do núcleo; use controle programático do ciclo de vida.
+There is no mandatory `pcntl` dependency. Operating system signal integration
+is not part of the core; use programmatic lifecycle control.
 
-## Estados
+## States
 
-### Estados da Task
+### Task states
 
-| Estado | Significado |
+| State | Meaning |
 |---|---|
-| `queued` | criada e aguardando início |
-| `running` | executando em sua Fiber |
-| `suspended` | aguardando timer, I/O, outra Task, semáforo ou `pause()` |
-| `completed` | callback terminou normalmente |
-| `failed` | callback terminou com exceção não capturada |
-| `cancelled` | `TaskCancelled` saiu do callback |
+| `queued` | created and waiting to start |
+| `running` | executing in its Fiber |
+| `suspended` | waiting for a timer, I/O, another Task, a semaphore, or `pause()` |
+| `completed` | callback returned normally |
+| `failed` | callback ended with an uncaught exception |
+| `cancelled` | `TaskCancelled` left the callback |
 
-Os três últimos estados são terminais. Uma tarefa que captura `TaskCancelled`
-pode terminar normalmente e ficar `completed`.
+The last three states are terminal. A task that catches `TaskCancelled`
+can finish normally and become `completed`.
 
-### Estados do Loop
+### Loop states
 
 ```text
-active --shutdown()--> shutting_down --limpeza concluída--> shut_down
+active --shutdown()--> shutting_down --cleanup complete--> shut_down
   |
-  +--stop()--> active (run retorna; uma chamada futura a run() pode continuar)
+  +--stop()--> active (run returns; a future run() call can continue)
 ```
 
-## Callbacks e fairness
+## Callbacks and fairness
 
-Callbacks comuns podem ser adicionados com `Loop::defer(Closure $callback)`.
-Eles são executados em FIFO e não rodam automaticamente dentro de Fibers. Use
-Tasks para trabalho que precise suspender.
+Ordinary callbacks can be added with `Loop::defer(Closure $callback)`.
+They execute in FIFO order and do not automatically run inside Fibers. Use
+Tasks for work that needs to suspend.
 
 ```php
 use Omegaalfa\Loop\Loop;
@@ -677,78 +710,78 @@ $loop->defer(static fn() => print "executado pelo Loop\n");
 $loop->run();
 ```
 
-Para evitar que uma fila permanentemente ocupada impeça o progresso de timers
-ou I/O, o escalonador processa orçamentos por ciclo: no máximo 256 callbacks,
-256 timers e 256 eventos de I/O em cada etapa correspondente. Esses orçamentos
-são parte da política interna de fairness e não configuráveis pela API pública.
-Eles não limitam a quantidade total que a aplicação pode enfileirar.
+To prevent a permanently busy queue from blocking timer
+or I/O progress, the scheduler applies per-cycle budgets: at most 256 callbacks,
+256 timers, and 256 I/O events in each corresponding stage. These budgets
+are part of the internal fairness policy and cannot be configured through the public API.
+They do not limit the total amount the application can enqueue.
 
-Fairness também não é backpressure. Para limitar operações ativas, use
-`Semaphore`; para limitar memória, controle quantas Tasks sua aplicação cria.
+Fairness is also not backpressure. To limit active operations, use
+`Semaphore`; to limit memory, control how many Tasks your application creates.
 
-## Streams, drivers e portabilidade
+## Streams, drivers, and portability
 
-No PHP 8.6, o driver padrão é `PollDriver`, baseado na API `Io\\Poll`, que mantém
-watchers nativos persistentes e seleciona o backend apropriado da plataforma
-(por exemplo, `epoll` no Linux). Em versões anteriores, o Loop usa
-`StreamSelectDriver`. Streams devem ser recursos válidos e normalmente
-configurados como não bloqueantes.
-Streams fechados durante uma espera geram `StreamClosedException`. Falhas reais
-do polling geram `StreamSelectException` por compatibilidade; interrupções
-reconhecidas fazem o Loop recalcular o próximo prazo.
+When available in PHP 8.6, the default driver is `PollDriver`, based on the `Io\Poll` API, which maintains
+persistent native watchers and selects the appropriate platform backend
+(for example, `epoll` on Linux). On earlier versions or builds without the API, the Loop uses
+`StreamSelectDriver`. Streams must be valid resources and should normally
+be configured as nonblocking.
+Streams closed during a wait produce `StreamClosedException`. Actual
+polling failures produce `StreamSelectException` for compatibility; recognized
+interruptions make the Loop recalculate the next deadline.
 
-O Loop remove seus registros, mas não fecha streams que pertencem à aplicação.
-Cabe ao código que abriu o stream fechá-lo em um bloco `finally` ou após o uso.
+The Loop removes its registrations but does not close application-owned streams.
+The code that opened the stream is responsible for closing it in a `finally` block or after use.
 
-O fallback `StreamSelectDriver` tem limites que dependem da versão/build do PHP e do sistema
-operacional. Em POSIX, descritores podem estar sujeitos a `FD_SETSIZE`; no
-Windows há diferenças em pipes de `proc_open()` e `STDIN`. Nem todo wrapper de
-stream pode ser selecionado. Em cargas com muitos descritores, use o PHP 8.6
-para que o `PollDriver` evite esses limites. O teste de alta concorrência está
-em [`examples/high_concurrency_c10k.php`](examples/high_concurrency_c10k.php):
+The `StreamSelectDriver` fallback has limits that depend on the PHP version/build and operating
+system. On POSIX, descriptors may be subject to `FD_SETSIZE`; on
+Windows, `proc_open()` pipes and `STDIN` behave differently. Not every stream
+wrapper is selectable. For workloads with many descriptors, use PHP 8.6
+so `PollDriver` can avoid these limits. The high-concurrency test is
+in [`examples/high_concurrency_c10k.php`](examples/high_concurrency_c10k.php):
 
 ```sh
 php examples/high_concurrency_c10k.php
 ```
 
-O contrato `IoDriver` isola a multiplexação. Um driver pode ser fornecido na
-primeira inicialização do singleton:
+The `IoDriver` contract isolates multiplexing. A driver can be supplied when
+the singleton is first initialized:
 
 ```php
 use Omegaalfa\Loop\IoDriver;
 use Omegaalfa\Loop\Loop;
 
-// $driver deve implementar o contrato IoDriver.
+// $driver must implement the IoDriver contract.
 $loop = Loop::get($driver);
 ```
 
-Depois que o singleton foi criado, não é possível trocar seu driver. Tarefas e
-seus contratos não dependem do driver escolhido.
+Once the singleton has been created, its driver cannot be replaced. Tasks and
+their contracts do not depend on the selected driver.
 
-## O que o Loop não faz
+## What the Loop does not do
 
-- Não executa código PHP em paralelo ou em múltiplas CPUs.
-- Não interrompe código síncrono bloqueante.
-- Não torna automaticamente streams ou funções de arquivo não bloqueantes.
-- Não oferece servidor TCP de alto nível, cliente HTTP, repetição de timers ou
-  watchers de arquivos nesta API.
-- Não impõe limite global às filas de callbacks, Tasks ou operações pendentes.
-- Não fecha recursos externos durante cancelamento ou shutdown.
-- Não instala handlers de sinais nem depende de `pcntl`.
+- It does not run PHP code in parallel or on multiple CPUs.
+- It does not interrupt blocking synchronous code.
+- It does not automatically make streams or file functions nonblocking.
+- It does not provide a high-level TCP server, HTTP client, repeating timers, or
+  file watchers in this API.
+- It does not impose a global limit on callback queues, Tasks, or pending operations.
+- It does not close external resources during cancellation or shutdown.
+- It does not install signal handlers or depend on `pcntl`.
 
-## Problemas comuns
+## Common problems
 
-### “A tarefa foi criada, mas nada aconteceu”
+### “The task was created, but nothing happened”
 
-Criar uma Task apenas a agenda. O programa precisa executar o Loop: aguarde a
-Task com `await()`/`awaitAll()`, use a função `run()`, ou chame
-`Loop::get()->run()` diretamente.
+Creating a Task only schedules it. The program needs to run the Loop: await the
+Task with `await()`/`awaitAll()`, use the `run()` function, or call
+`Loop::get()->run()` directly.
 
-### “Recebi `Fiber::suspend()` fora de uma Fiber”
+### “I got `Fiber::suspend()` outside a Fiber”
 
-`delay()`, `pause()`, `await()` de outra Task e as esperas de stream precisam
-ser executados dentro de uma Task. Um callback de `defer()`/`after()` não é
-uma Task. Crie uma Task a partir dele se precisar suspender:
+`delay()`, `pause()`, `await()` on another Task, and stream waits must
+execute inside a Task. A `defer()`/`after()` callback is not
+a Task. Create a Task from it if you need to suspend:
 
 ```php
 $loop->defer(static function (): void {
@@ -759,75 +792,75 @@ $loop->defer(static function (): void {
 });
 ```
 
-### “O Loop parou depois de `stop()`”
+### “The Loop stopped after `stop()`”
 
-Isso é esperado: `stop()` interrompe somente a chamada atual a `run()`. Chame
-`run()` novamente para processar o que ficou pendente. Para encerramento
-terminal, use `shutdown()`.
+This is expected: `stop()` interrupts only the current `run()` call. Call
+`run()` again to process pending work. For terminal
+shutdown, use `shutdown()`.
 
-### “Meu timeout venceu mais tarde do que o número configurado”
+### “My timeout expired later than the configured value”
 
-O timer marca o instante mais cedo em que a Task pode ser retomada. O Loop e o
-sistema operacional ainda precisam processar essa retomada. Carga alta ou
-código síncrono longo pode atrasá-la; timeout não é garantia de execução em
-tempo real.
+The timer marks the earliest instant at which the Task can resume. The Loop and
+operating system still need to process that resumption. High load or
+lengthy synchronous code can delay it; a timeout does not guarantee real-time
+execution.
 
-### “O stream está pronto, mas minha leitura não recebeu todos os bytes”
+### “The stream is ready, but my read did not receive all the bytes”
 
-Prontidão quer dizer que uma operação pode progredir, não que toda a mensagem
-chegou. Use streams não bloqueantes, mantenha um buffer e continue esperando
-quando ainda faltarem bytes. Para protocolos de rede, trate EOF e erros também.
+Readiness means an operation can make progress, not that the entire message
+has arrived. Use nonblocking streams, maintain a buffer, and keep waiting
+when bytes are still missing. For network protocols, handle EOF and errors too.
 
-### “A aplicação falhou com uma LogicException no fim do Loop”
+### “The application failed with a LogicException at the end of the Loop”
 
-Uma Task provavelmente falhou sem que alguém chamasse `await()` nela. Mantenha
-as referências às Tasks importantes e aguarde seus resultados, capturando as
-exceções esperadas. A `LogicException` de diagnóstico preserva a falha
-original como `getPrevious()`.
+A Task probably failed without anyone calling `await()` on it. Keep
+references to important Tasks and await their results, catching expected
+exceptions. The diagnostic `LogicException` preserves the original
+failure through `getPrevious()`.
 
-### “O shutdown não termina”
+### “Shutdown never finishes”
 
-O encerramento é cooperativo. Uma Task pode capturar `TaskCancelled`, bloquear
-em código síncrono ou ficar esperando indefinidamente durante o `finally`.
-Revise as rotinas de limpeza; não existe interrupção forçada nem prazo máximo.
+Shutdown is cooperative. A Task can catch `TaskCancelled`, block
+in synchronous code, or wait indefinitely during `finally`.
+Review cleanup routines; there is no forced interruption or maximum deadline.
 
-## API de referência
+## API reference
 
-### Funções auxiliares (`Omegaalfa\Loop`)
+### Helper functions (`Omegaalfa\Loop`)
 
-| Função | O que faz |
+| Function | Description |
 |---|---|
-| `async(callable $fn): Task` | cria e agenda uma Task |
-| `await(Task $task): mixed` | espera uma Task e devolve o resultado |
-| `awaitAll(Task ...$tasks): array` | espera várias Tasks na ordem recebida |
-| `run(callable $main): mixed` | cria a Task principal e devolve seu resultado |
-| `delay(float $seconds): void` | espera um timer dentro de uma Task |
-| `pause(): void` | cede a execução da Task atual |
-| `readable($stream): void` | espera leitura sem timeout dentro de uma Task |
-| `writable($stream): void` | espera escrita sem timeout dentro de uma Task |
+| `async(callable $fn): Task` | creates and schedules a Task |
+| `await(Task $task): mixed` | waits for a Task and returns its result |
+| `awaitAll(Task ...$tasks): array` | waits for multiple Tasks in the supplied order |
+| `run(callable $main): mixed` | creates the main Task and returns its result |
+| `delay(float $seconds): void` | waits for a timer inside a Task |
+| `pause(): void` | yields execution of the current Task |
+| `readable($stream): void` | waits for readability without a timeout inside a Task |
+| `writable($stream): void` | waits for writability without a timeout inside a Task |
 
 ### `Loop`
 
-| Método | O que faz |
+| Method | Description |
 |---|---|
-| `Loop::get(?IoDriver $driver = null): Loop` | obtém o singleton; driver só na primeira chamada |
-| `defer(Closure $callback): void` | agenda callback FIFO |
-| `after(float $seconds, Closure $callback): void` | agenda callback uma vez |
-| `pause(): void` | suspende a Task atual até ser escalonada novamente |
-| `sleep(float $seconds): void` | suspende a Task atual por timer |
-| `waitReadable($stream, float|int|null $timeout = null): void` | espera prontidão de leitura |
-| `waitWritable($stream, float|int|null $timeout = null): void` | espera prontidão de escrita |
-| `run(?Closure $stop = null): void` | executa até parar, terminar ou a condição retornar `true` |
-| `stop(): void` | interrompe a execução atual, preservando o Loop |
-| `shutdown(): void` | inicia encerramento terminal cooperativo |
-| `getState(): string` | retorna o estado do Loop |
-| `getStats(): array` | snapshot escalar de tarefas, filas, timers, I/O e totais |
-| `enableDetailedTelemetry(bool $enabled = true): Loop` | inclui o tempo acumulado dos waits de I/O em `poll_time_ns` |
+| `Loop::get(?IoDriver $driver = null): Loop` | gets the singleton; driver accepted only on the first call |
+| `defer(Closure $callback): void` | schedules a FIFO callback |
+| `after(float $seconds, Closure $callback): void` | schedules a one-time callback |
+| `pause(): void` | suspends the current Task until it is scheduled again |
+| `sleep(float $seconds): void` | suspends the current Task on a timer |
+| `waitReadable($stream, float\|int\|null $timeout = null): void` | waits for read readiness |
+| `waitWritable($stream, float\|int\|null $timeout = null): void` | waits for write readiness |
+| `run(?Closure $stop = null): void` | runs until stopped, finished, or the condition returns `true` |
+| `stop(): void` | interrupts the current execution, preserving the Loop |
+| `shutdown(): void` | starts cooperative terminal shutdown |
+| `getState(): string` | returns the Loop state |
+| `getStats(): array` | scalar snapshot of tasks, queues, timers, I/O, and totals |
+| `enableDetailedTelemetry(bool $enabled = true): Loop` | includes accumulated I/O wait time in `poll_time_ns` |
 
-Além das métricas existentes, o snapshot de `getStats()` inclui `ticks`,
-`io_waits`, `io_events` e `context_switches`.
-Esses contadores são escalares e não criam objetos no ciclo do Loop. Para medir
-o tempo acumulado dentro do driver de I/O, habilite explicitamente a telemetria:
+In addition to the existing metrics, the `getStats()` snapshot includes `ticks`,
+`io_waits`, `io_events`, and `context_switches`.
+These counters are scalars and do not create objects during the Loop cycle. To measure
+the accumulated time inside the I/O driver, explicitly enable telemetry:
 
 ```php
 $loop = Loop::get()->enableDetailedTelemetry();
@@ -836,85 +869,105 @@ $loop->run();
 $pollTimeNs = $loop->getStats()['poll_time_ns'];
 ```
 
-`poll_time_ns` só aparece quando a telemetria detalhada está habilitada.
+`poll_time_ns` appears only when detailed telemetry is enabled.
 
 ### `Task`
 
-| Método | O que faz |
+| Method | Description |
 |---|---|
-| `new Task(callable $fn)` | cria e agenda uma Task |
-| `await(): mixed` | obtém resultado ou lança a exceção/cancelamento |
-| `cancel(): bool` | solicita cancelamento cooperativo |
-| `getId(): int` | retorna o identificador |
-| `getState(): string` | retorna o estado |
-| `isDone(): bool` | informa se está em estado terminal |
-| `getError(): ?Throwable` | consulta a exceção terminal, se houver |
+| `new Task(callable $fn)` | creates and schedules a Task |
+| `await(): mixed` | gets the result or throws the exception/cancellation |
+| `cancel(): bool` | requests cooperative cancellation |
+| `getId(): int` | returns the identifier |
+| `getState(): string` | returns the state |
+| `isDone(): bool` | reports whether it is in a terminal state |
+| `getError(): ?Throwable` | retrieves the terminal exception, if any |
 
 ### `Semaphore`
 
-| Método/propriedade | O que faz |
+| Method/property | Description |
 |---|---|
-| `new Semaphore(int $capacity)` | cria limitador com capacidade positiva |
-| `withPermit(callable $operation): mixed` | executa operação dentro de uma vaga |
-| `close(): void` | fecha e falha aguardantes |
-| `getActiveCount(): int` | consulta operações com vaga |
-| `getWaitingCount(): int` | consulta aguardantes |
-| `getStats(): array` | snapshot de capacidade, atividade e aguardantes |
-| `isClosed(): bool` | informa se foi fechado |
-| `capacity: int` | capacidade configurada, somente leitura |
+| `new Semaphore(int $capacity)` | creates a limiter with positive capacity |
+| `withPermit(callable $operation): mixed` | executes an operation while holding a permit |
+| `close(): void` | closes and fails waiters |
+| `getActiveCount(): int` | retrieves the number of operations holding permits |
+| `getWaitingCount(): int` | retrieves the number of waiters |
+| `getStats(): array` | snapshot of capacity, activity, and waiters |
+| `isClosed(): bool` | reports whether it has been closed |
+| `capacity: int` | configured capacity, read-only |
 
 ### `BoundedChannel`
 
-| Método/propriedade | O que faz |
+| Method/property | Description |
 |---|---|
-| `new BoundedChannel(int $capacity)` | cria um buffer FIFO de capacidade positiva |
-| `send(mixed $value): void` | envia, suspendendo o produtor se o buffer estiver cheio |
-| `receive(): mixed` | recebe a mensagem mais antiga, suspendendo se estiver vazio |
-| `close(): void` | rejeita envios futuros e permite drenar mensagens aceitas |
-| `getQueueDepth(): int` | consulta mensagens atualmente no buffer |
-| `getPeakQueueDepth(): int` | consulta a maior profundidade do buffer observada |
-| `getWaitingSenders(): int` | consulta produtores bloqueados |
-| `getWaitingReceivers(): int` | consulta consumidores bloqueados |
-| `getStats(): array` | snapshot de capacidade, mensagens e aguardantes |
-| `isClosed(): bool` | informa se o canal foi fechado |
-| `capacity: int` | capacidade configurada, somente leitura |
+| `new BoundedChannel(int $capacity)` | creates a FIFO buffer with positive capacity |
+| `send(mixed $value): void` | sends, suspending the producer if the buffer is full |
+| `receive(): mixed` | receives the oldest message, suspending if empty |
+| `close(): void` | rejects future sends and allows accepted messages to drain |
+| `getQueueDepth(): int` | retrieves the number of messages currently buffered |
+| `getPeakQueueDepth(): int` | retrieves the highest observed buffer depth |
+| `getWaitingSenders(): int` | retrieves the number of blocked producers |
+| `getWaitingReceivers(): int` | retrieves the number of blocked consumers |
+| `getStats(): array` | snapshot of capacity, messages, and waiters |
+| `isClosed(): bool` | reports whether the channel has been closed |
+| `capacity: int` | configured capacity, read-only |
 
-## Testes e benchmarks
+## Tests and benchmarks
 
-Execute a regressão com:
+Run the regression suite with:
 
 ```sh
 composer test
 ```
 
-O teste de escalabilidade cria 600 conexões TCP e verifica o driver padrão acima
-do limite comum de `FD_SETSIZE`:
+To contribute, install dependencies with `composer install` on PHP 8.2 or
+later (PHPUnit 11 requires 8.2). The library runtime declares PHP `^8.1`;
+CI configures tests on 8.2–8.6 and a production smoke test on 8.1.
+
+| Command | Purpose |
+|---|---|
+| `composer quality:stan` | PHPStan level 6 on `src/` |
+| `composer quality:cs` | Checks style without changing files |
+| `composer quality:fix` | Applies the configured formatting |
+| `composer quality` | Static analysis and style checks |
+| `composer test-coverage` | Coverage with Xdebug |
+
+The scalability test creates 600 TCP connections and checks the default driver above
+the common `FD_SETSIZE` limit:
 
 ```sh
 vendor/bin/phpunit --no-coverage tests/PollDriverScalabilityTest.php
 ```
 
-O benchmark versionado compara `PollDriver` e `StreamSelectDriver` com conexões
-TCP locais persistentes. Execute-o no PHP 8.6 em um ambiente que permita
-listeners de loopback:
+The version-controlled benchmark compares `PollDriver` and `StreamSelectDriver` with persistent
+local TCP connections. Run it on PHP 8.6 in an environment that allows
+loopback listeners:
 
 ```sh
 php benchmarks/poll_driver.php
 ```
 
-Ele mede cenários com 500, 1.000 e 2.000 conexões keep-alive e informa latência
-mediana, p95 e operações por segundo. As medições dependem do PHP, do sistema
-operacional, do hardware e da carga; não trate números de outra máquina como
-garantia de desempenho. Consulte [`benchmarks/README.md`](benchmarks/README.md)
-para as limitações do cenário.
+It measures scenarios with 500, 1,000, and 2,000 keep-alive connections and reports
+median latency, p95, and operations per second. Measurements depend on PHP, the operating
+system, hardware, and load; do not treat numbers from another machine as
+a performance guarantee. See [`benchmarks/README.md`](benchmarks/README.md)
+for the scenario limitations.
 
-## Documentação complementar
+## Further documentation
 
-- [Cancelamento cooperativo](docs/CANCELLATION.md)
+- [Cooperative cancellation](docs/CANCELLATION.md)
 - [Shutdown](docs/SHUTDOWN.md)
-- [Timeouts de I/O](docs/IO_TIMEOUTS.md)
-- [Contrato e limites de drivers de I/O](docs/IO_DRIVERS.md)
-- [Fairness do escalonador](docs/SCHEDULING.md)
-- [Semáforo e backpressure](docs/SEMAPHORE.md)
-- [Canal limitado e backpressure real](docs/BOUNDED_CHANNEL.md)
-- [Observabilidade e estatísticas](docs/OBSERVABILITY.md)
+- [I/O timeouts](docs/IO_TIMEOUTS.md)
+- [I/O driver contract and limits](docs/IO_DRIVERS.md)
+- [Scheduler fairness](docs/SCHEDULING.md)
+- [Semaphore and backpressure](docs/SEMAPHORE.md)
+- [Bounded channel and real backpressure](docs/BOUNDED_CHANNEL.md)
+- [Observability and statistics](docs/OBSERVABILITY.md)
+- [Visual identity and assets](docs/BRAND.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
+
+## License
+
+`composer.json` declares the MIT license. This checkout does not contain a
+`LICENSE` file; contact the maintainers for the license text.

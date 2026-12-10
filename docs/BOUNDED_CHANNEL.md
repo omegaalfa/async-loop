@@ -1,5 +1,7 @@
 # BoundedChannel
 
+[English](BOUNDED_CHANNEL.md) | [Português Brasil](pt-BR/BOUNDED_CHANNEL.md)
+
 `BoundedChannel` transfers values between Tasks through a FIFO buffer with a
 fixed positive capacity. When the buffer is full, `send()` suspends its Task;
 when it is empty, `receive()` suspends its Task. Neither operation polls or
