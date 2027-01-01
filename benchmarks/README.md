@@ -2,12 +2,26 @@
 
 [English](README.md) | [Português (Brasil)](README.pt-BR.md)
 
-The tracked benchmark is `poll_driver.php`. It compares the public polling
-backend with the stream-select backend using local TCP keep-alive connections.
+The tracked benchmarks include `poll_driver.php`, `run.php`,
+`worker.php`, and `scheduler_fairness.php`. The polling benchmark compares the
+public polling backend with the stream-select backend using local TCP
+keep-alive connections.
 On PHP 8.6, run:
 
 ```sh
 php benchmarks/poll_driver.php
+```
+
+The scheduler benchmark measures callback, timer, and I/O fairness:
+
+```sh
+php benchmarks/scheduler_fairness.php
+```
+
+The multi-implementation runner is available for controlled local comparisons:
+
+```sh
+php benchmarks/run.php --profile=quick --no-xdebug
 ```
 
 The default run exercises 500, 1,000 and 2,000 simultaneous connections and

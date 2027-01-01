@@ -2,12 +2,26 @@
 
 [English](README.md) | [Português (Brasil)](README.pt-BR.md)
 
-O benchmark versionado é `poll_driver.php`. Ele compara o backend de polling
+Os benchmarks versionados incluem `poll_driver.php`, `run.php`, `worker.php` e
+`scheduler_fairness.php`. O benchmark de polling compara o backend de polling
 com o backend stream-select usando conexões TCP locais em keep-alive.
 No PHP 8.6, execute:
 
 ```sh
 php benchmarks/poll_driver.php
+```
+
+O benchmark do scheduler mede a justiça entre callbacks, timers e I/O:
+
+```sh
+php benchmarks/scheduler_fairness.php
+```
+
+O executor de múltiplas implementações pode ser usado em comparações locais
+controladas:
+
+```sh
+php benchmarks/run.php --profile=quick --no-xdebug
 ```
 
 A execução padrão usa 500, 1.000 e 2.000 conexões simultâneas e informa latência
