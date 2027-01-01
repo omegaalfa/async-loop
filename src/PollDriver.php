@@ -103,7 +103,11 @@ final class PollDriver implements IoDriver
             return;
         }
 
-        $watch->watcher->modifyEvents($watch->events());
+        // Closing a stream deactivates its native watcher immediately. Keep
+        // the remaining generation so reapClosedStreams() can notify it.
+        if ($watch->watcher->isActive()) {
+            $watch->watcher->modifyEvents($watch->events());
+        }
     }
 
     private static function detach(Watcher $watcher): void
@@ -150,6 +154,9 @@ final class PollDriver implements IoDriver
 
         foreach ($ready as $watcher) {
             $streamId = $watcher->getData();
+            if (!is_int($streamId)) {
+                continue;
+            }
             $watch = $this->watches[$streamId] ?? null;
 
             // Also guards against a stale watcher for a reused stream id.
@@ -218,33 +225,17 @@ final class PollDriver implements IoDriver
     /** @param list<IoEvent> $events */
     private function dispatch(int $streamId, PollWatch $watch, Watcher $watcher, array &$events): void
     {
-        if ($watcher->hasTriggered(Event::Error)) {
-            $this->fail($streamId, $watch, $events, static fn (): string => 'Stream reported an I/O error.');
-            return;
-        }
+        $disconnected = $watcher->hasTriggered(Event::Error) || $watcher->hasTriggered(Event::HangUp);
 
-        $hangUp = $watcher->hasTriggered(Event::HangUp);
-
-        // On hang-up the reader still gets a normal event: buffered data may be
-        // pending, and fread() reports EOF afterwards.
-        if ($watch->read !== null && ($hangUp || $watcher->hasTriggered(Event::Read))) {
+        // Match stream_select(): peer disconnect is readiness, allowing fread()
+        // to drain buffered data and report EOF/reset itself.
+        if ($watch->read !== null && ($disconnected || $watcher->hasTriggered(Event::Read))) {
             $events[] = new IoEvent($streamId, $watch->read, 'read');
         }
 
-        if ($watch->write === null) {
-            return;
-        }
-
-        if ($hangUp) {
-            $events[] = new IoEvent(
-                $streamId,
-                $watch->write,
-                'write',
-                new StreamClosedException('Remote peer closed the stream.'),
-            );
-            $watch->write = null;
-            $this->syncOrDrop($streamId, $watch);
-        } elseif ($watcher->hasTriggered(Event::Write)) {
+        // Writability likewise permits an attempt; it does not promise that
+        // the peer will accept data. Only a locally closed resource fails here.
+        if ($watch->write !== null && ($disconnected || $watcher->hasTriggered(Event::Write))) {
             $events[] = new IoEvent($streamId, $watch->write, 'write');
         }
     }

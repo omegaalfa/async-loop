@@ -17,6 +17,26 @@ final class SemaphoreTest extends TestCase
         (new ReflectionProperty(Loop::class, 'instance'))->setValue(null, null);
     }
 
+    public function testOperationStartedAfterCloseFailsWithoutAcquiring(): void
+    {
+        $semaphore = new Semaphore(1);
+        $semaphore->close();
+
+        $task = new Task(static function () use ($semaphore): string {
+            try {
+                $semaphore->withPermit(static fn (): string => 'unexpected');
+            } catch (SemaphoreClosedException) {
+                return 'closed';
+            }
+
+            return 'unexpected';
+        });
+        Loop::get()->run();
+
+        self::assertSame('closed', $task->await());
+        self::assertSame(0, $semaphore->getActiveCount());
+    }
+
     public function testMaximumConcurrencyIsRespectedAndCapacityReleased(): void
     {
         $semaphore = new Semaphore(3);

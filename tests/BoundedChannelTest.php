@@ -3,10 +3,12 @@
 declare(strict_types=1);
 
 use Omegaalfa\Loop\BoundedChannel;
+use Omegaalfa\Loop\ChannelWaiter;
 use Omegaalfa\Loop\ChannelClosedException;
 use Omegaalfa\Loop\Loop;
 use Omegaalfa\Loop\Task;
 use Omegaalfa\Loop\TaskCancelled;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class BoundedChannelTest extends TestCase
@@ -15,6 +17,81 @@ final class BoundedChannelTest extends TestCase
     {
         parent::setUp();
         (new ReflectionProperty(Loop::class, 'instance'))->setValue(null, null);
+    }
+
+    public function testInvalidCapacityAndClosedSendAreRejected(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new BoundedChannel(0);
+    }
+
+    public function testSendAfterCloseIsRejected(): void
+    {
+        $channel = new BoundedChannel(1);
+        $channel->close();
+
+        $this->expectException(ChannelClosedException::class);
+        $channel->send('value');
+    }
+
+    public function testClosedChannelDrainsBufferedValuesBeforeRejectingTheNextReceive(): void
+    {
+        $channel = new BoundedChannel(1);
+        $channel->send('retained');
+        $channel->close();
+
+        self::assertSame('retained', $channel->receive());
+        try {
+            $channel->receive();
+            self::fail('Expected a drained closed channel to reject receive.');
+        } catch (ChannelClosedException $error) {
+            self::assertSame('Cannot receive from a closed and drained channel.', $error->getMessage());
+        }
+
+        self::assertSame(0, $channel->getWaitingReceivers());
+        self::assertSame(0, $channel->getQueueDepth());
+    }
+
+    /** @return iterable<string, array{list<mixed>}> */
+    public static function acceptedValueSequences(): iterable
+    {
+        yield 'scalar values' => [['first', 2, false]];
+        yield 'null and empty string' => [[null, '']];
+        yield 'object identity' => [[new stdClass(), new stdClass()]];
+    }
+
+    /** @param list<mixed> $values */
+    #[DataProvider('acceptedValueSequences')]
+    public function testClosedChannelPreservesEveryAcceptedValueByIdentity(array $values): void
+    {
+        $channel = new BoundedChannel(count($values));
+        foreach ($values as $value) {
+            $channel->send($value);
+        }
+        $channel->close();
+
+        $actual = [];
+        foreach ($values as $_) {
+            $actual[] = $channel->receive();
+        }
+
+        self::assertSame($values, $actual);
+        self::assertSame(0, $channel->getQueueDepth());
+        self::assertSame(0, $channel->getStats()['messages_reserved']);
+        $this->expectException(ChannelClosedException::class);
+        $channel->receive();
+    }
+
+    public function testAStandaloneBufferedSendUpdatesPeakDepth(): void
+    {
+        $channel = new BoundedChannel(2);
+
+        $channel->send('value');
+
+        self::assertSame(1, $channel->getQueueDepth());
+        self::assertSame(1, $channel->getPeakQueueDepth());
+        self::assertSame('value', $channel->receive());
+        self::assertSame(0, $channel->getQueueDepth());
     }
 
     public function testConsumersWaitAndReceiveMessagesInOrderWithCapacityOne(): void
@@ -251,10 +328,46 @@ final class BoundedChannelTest extends TestCase
         $producer->await();
     }
 
+    public function testAReceiverAndBlockedSendersAreDrainedInOneFifoCascade(): void
+    {
+        $channel = new BoundedChannel(1);
+        $channel->send('buffered');
+        $received = [];
+        $sent = [];
+
+        $consumer = new Task(static function () use ($channel, &$received): void {
+            for ($i = 0; $i < 4; $i++) {
+                $received[] = $channel->receive();
+            }
+        });
+        $producers = [];
+        foreach (['one', 'two', 'three'] as $value) {
+            $producers[] = new Task(static function () use ($channel, &$sent, $value): void {
+                $channel->send($value);
+                $sent[] = $value;
+            });
+        }
+
+        Loop::get()->run();
+
+        self::assertSame(['buffered', 'one', 'two', 'three'], $received);
+        self::assertSame(['one', 'two', 'three'], $sent);
+        self::assertSame(0, $channel->getQueueDepth());
+        self::assertSame(0, $channel->getWaitingSenders());
+        self::assertSame(0, $channel->getWaitingReceivers());
+        $consumer->await();
+        foreach ($producers as $producer) {
+            $producer->await();
+        }
+    }
+
     public function testMultipleProducersAndConsumersDeliverEveryMessageOnce(): void
     {
         $channel = new BoundedChannel(7);
-        $produced = $consumed = [];
+        /** @var list<string> $produced */
+        $produced = [];
+        /** @var list<string> $consumed */
+        $consumed = [];
         $tasks = [];
         for ($p = 0; $p < 4; $p++) {
             $tasks[] = new Task(static function () use ($channel, &$produced, $p): void {
@@ -268,7 +381,11 @@ final class BoundedChannelTest extends TestCase
         for ($c = 0; $c < 5; $c++) {
             $tasks[] = new Task(static function () use ($channel, &$consumed): void {
                 for ($i = 0; $i < 200; $i++) {
-                    $consumed[] = $channel->receive();
+                    $value = $channel->receive();
+                    if (!is_string($value)) {
+                        throw new \LogicException('Expected a string channel value.');
+                    }
+                    $consumed[] = $value;
                 }
             });
         }
@@ -289,12 +406,14 @@ final class BoundedChannelTest extends TestCase
         $consumers = [];
         for ($i = 0; $i < 4; $i++) {
             $consumers[] = new Task(static function () use ($channel, &$consumed): void {
-                try {
-                    while (true) {
+                $running = true;
+                while ($running) {
+                    try {
                         $channel->receive();
                         $consumed++;
+                    } catch (ChannelClosedException) {
+                        $running = false;
                     }
-                } catch (ChannelClosedException) {
                 }
             });
         }
@@ -472,7 +591,11 @@ final class BoundedChannelTest extends TestCase
 
         Loop::get()->run(static fn (): bool => $channel->getWaitingSenders() === 1);
         $senderMap = (new ReflectionProperty(BoundedChannel::class, 'senders'))->getValue($channel);
+        if (!is_array($senderMap)) {
+            self::fail('Expected the sender registry to be an array.');
+        }
         $waiter = array_values($senderMap)[0];
+        self::assertInstanceOf(ChannelWaiter::class, $waiter);
         $sender->cancel();
         Loop::get()->run();
         unset($sender);
@@ -537,6 +660,9 @@ final class BoundedChannelTest extends TestCase
             $consumers[] = new Task(static function () use ($channel, &$seen, $perConsumer): void {
                 for ($i = 0; $i < $perConsumer; $i++) {
                     $value = $channel->receive();
+                    if (!is_int($value)) {
+                        throw new \LogicException('Expected an integer channel value.');
+                    }
                     if (isset($seen[$value])) {
                         throw new \LogicException('Duplicate channel delivery.');
                     }

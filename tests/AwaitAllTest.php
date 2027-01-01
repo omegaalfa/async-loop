@@ -104,18 +104,20 @@ final class AwaitAllTest extends TestCase
 
         try {
             $task->await();
-            self::fail('Expected the unobserved-failure diagnostic on the first top-level drive.');
-        } catch (\LogicException $diagnostic) {
-            self::assertSame('release failure', $diagnostic->getPrevious()?->getMessage());
+            self::fail('Expected the original failure on the first top-level await.');
+        } catch (RuntimeException $firstError) {
+            self::assertSame('release failure', $firstError->getMessage());
         }
         try {
             $task->await();
             self::fail('Expected the original Task failure.');
         } catch (RuntimeException $error) {
             self::assertSame('release failure', $error->getMessage());
+            self::assertSame($firstError, $error);
         }
 
-        unset($task, $diagnostic, $error);
+        unset($task, $firstError, $error);
+        Loop::get()->run();
         self::assertSame(0, Loop::get()->getStats()['tasks']['active']);
     }
 
@@ -134,7 +136,11 @@ final class AwaitAllTest extends TestCase
 
         foreach (['tasks', 'fiberTasks', 'fiberWaits'] as $propertyName) {
             $property = new ReflectionProperty(Loop::class, $propertyName);
-            self::assertCount(0, $property->getValue($loop), $propertyName . ' retained a canceled Task.');
+            $value = $property->getValue($loop);
+            if (!$value instanceof Countable && !is_iterable($value)) {
+                self::fail($propertyName . ' is not countable.');
+            }
+            self::assertCount(0, $value, $propertyName . ' retained a canceled Task.');
         }
 
         unset($task, $error);
@@ -287,7 +293,7 @@ final class AwaitAllTest extends TestCase
     public function testShutdownCancelsGroupAndChildrenWithoutLeavingWaiters(): void
     {
         $loop = Loop::get();
-        $child = async(static function (): never {
+        $child = async(static function (): void {
             delay(60.0);
         });
         $parent = async(static fn (): array => awaitAll($child));

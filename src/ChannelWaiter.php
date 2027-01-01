@@ -8,6 +8,7 @@ namespace Omegaalfa\Loop;
 final class ChannelWaiter
 {
     public ?int $queueId = null;
+    public ?int $receiveSequence = null;
     public string $state = 'new';
     public mixed $value;
     public bool $hasValue = false;

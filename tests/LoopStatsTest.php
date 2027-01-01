@@ -20,12 +20,27 @@ final class LoopStatsTest extends TestCase
         (new ReflectionProperty(Loop::class, 'instance'))->setValue(null, null);
     }
 
+    public function testFirstSnapshotBuildsStateCountsFromQueuedTasks(): void
+    {
+        (new ReflectionProperty(Task::class, 'statsTrackingEnabled'))->setValue(null, false);
+        $loop = Loop::get();
+        $task = new Task(static fn (): string => 'done');
+
+        $stats = $loop->getStats();
+
+        self::assertSame(1, $stats['tasks']['by_state']['queued']);
+        self::assertSame(1, $stats['tasks']['active']);
+        self::assertTrue($task->cancel());
+        $loop->run();
+    }
+
     public function testSnapshotTracksQueuedRunningSuspendedAndTerminalTaskTotals(): void
     {
         $loop = Loop::get();
-        $runningSnapshot = null;
+        $loop->taskStateChanged(Task::QUEUED, Task::QUEUED);
+        $runningSnapshot = ['stats' => null];
         $task = new Task(static function () use ($loop, &$runningSnapshot): void {
-            $runningSnapshot = $loop->getStats();
+            $runningSnapshot['stats'] = $loop->getStats();
             $loop->defer(static fn () => $loop->stop());
             try {
                 $loop->sleep(60);
@@ -40,7 +55,8 @@ final class LoopStatsTest extends TestCase
         self::assertSame(1, $queued['callbacks_ready']);
 
         $loop->run();
-        self::assertSame(1, $runningSnapshot['tasks']['by_state']['running']);
+        self::assertIsArray($runningSnapshot['stats']);
+        self::assertSame(1, $runningSnapshot['stats']['tasks']['by_state']['running']);
         self::assertSame(1, $loop->getStats()['tasks']['by_state']['suspended']);
         self::assertSame(1, $loop->getStats()['timers']['active']);
         self::assertGreaterThan(0, $loop->getStats()['cycles']);
@@ -118,8 +134,10 @@ final class LoopStatsTest extends TestCase
     {
         $loop = Loop::get();
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
-        [$reader, $peer] = $pair;
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+        [$reader, $peer] = [$pair[0], $pair[1]];
         stream_set_blocking($reader, false);
         $waiting = new Task(static fn () => $loop->waitReadable($reader));
         $loop->defer(static fn () => $loop->stop());
@@ -257,9 +275,9 @@ final class LoopStatsTest extends TestCase
         $task->await();
         $stats = $loop->getStats();
 
-        self::assertArrayHasKey('poll_time_ns', $stats);
-        self::assertIsInt($stats['poll_time_ns']);
-        self::assertGreaterThanOrEqual(0, $stats['poll_time_ns']);
+        $pollTime = $stats['poll_time_ns'] ?? null;
+        self::assertIsInt($pollTime);
+        self::assertGreaterThanOrEqual(0, $pollTime);
         fclose($reader);
         fclose($peer);
     }

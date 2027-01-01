@@ -27,10 +27,14 @@ final class Timer extends \SplHeap
     public function insert(mixed $value)
     {
         if (is_array($value)) {
-            if (!isset($value[0], $value[1]) || !(($value[2] ?? null) instanceof \Closure)) {
+            if (!isset($value[0], $value[1])
+                || !is_int($value[0])
+                || !is_int($value[1])
+                || !(($value[2] ?? null) instanceof \Closure)
+            ) {
                 throw new \InvalidArgumentException('Timer entries must contain a deadline, sequence, and Closure.');
             }
-            $value = new TimerNode((int)$value[0], (int)$value[1], $value[2]);
+            $value = new TimerNode($value[0], $value[1], $value[2]);
         }
         if (!$value instanceof TimerNode || !$value->active) {
             throw new \InvalidArgumentException('Timer heap entries must be active TimerNode instances or legacy timer tuples.');
@@ -96,7 +100,7 @@ final class Timer extends \SplHeap
 
     public function count(): int
     {
-        return $this->activeCount;
+        return max(0, $this->activeCount);
     }
 
     /** Number of invalidated heap nodes awaiting extraction or compaction. */

@@ -7,6 +7,7 @@ use Omegaalfa\Loop\IoEvent;
 use Omegaalfa\Loop\IoTimeoutException;
 use Omegaalfa\Loop\Loop;
 use Omegaalfa\Loop\Task;
+use Omegaalfa\Loop\StreamSelectException;
 use PHPUnit\Framework\TestCase;
 
 final class IoTimeoutTest extends TestCase
@@ -238,6 +239,81 @@ final class IoTimeoutTest extends TestCase
         fclose($writer);
     }
 
+    public function testDriverRegistrationFailureRollsBackTheWaitHandle(): void
+    {
+        $driver = new class () implements IoDriver {
+            public function registerRead(int $streamId, int $generation, $stream): void
+            {
+                throw new StreamSelectException('registration failed');
+            }
+
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
+
+            public function removeRead(int $streamId, int $generation): void
+            {
+            }
+
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
+
+            public function wait(?int $timeoutNs): array
+            {
+                return [];
+            }
+
+            public function clear(): void
+            {
+            }
+        };
+        $loop = Loop::get($driver);
+        [$reader, $writer] = $this->socketPair();
+        $task = new Task(static function () use ($reader): string {
+            try {
+                Loop::get()->waitReadable($reader);
+            } catch (StreamSelectException $error) {
+                return $error->getMessage();
+            }
+
+            return 'unexpected';
+        });
+
+        self::assertSame('registration failed', $task->await());
+        $this->assertNoWaitRegistrations($loop);
+        fclose($reader);
+        fclose($writer);
+    }
+
+    public function testInvalidPublicIoWaitDoesNotLeaveARegistrationBehind(): void
+    {
+        $loop = Loop::get();
+        foreach (['read', 'write'] as $operation) {
+            $invalidStream = fopen('php://temp', 'r');
+            self::assertIsResource($invalidStream);
+            fclose($invalidStream);
+            $task = new Task(static function () use ($invalidStream, $operation): string {
+                try {
+                    if ($operation === 'read') {
+                        Loop::get()->waitReadable($invalidStream);
+                    } else {
+                        Loop::get()->waitWritable($invalidStream);
+                    }
+                } catch (InvalidArgumentException $error) {
+                    return $error->getMessage();
+                }
+
+                return 'unexpected';
+            });
+
+            $loop->run();
+
+            self::assertSame('I/O waits require an open stream resource.', $task->await());
+            $this->assertNoWaitRegistrations($loop);
+        }
+    }
+
     public function testDifferentDeadlinesExpireIndependentlyInDeadlineOrder(): void
     {
         $loop = Loop::get();
@@ -278,9 +354,16 @@ final class IoTimeoutTest extends TestCase
             self::assertSame([], $property->getValue($loop));
         }
         $waits = new ReflectionProperty(Loop::class, 'fiberWaits');
-        self::assertCount(0, $waits->getValue($loop));
+        $waitValue = $waits->getValue($loop);
+        if (!$waitValue instanceof Countable && !is_iterable($waitValue)) {
+            self::fail('The fiber wait registry is not countable.');
+        }
+        self::assertCount(0, $waitValue);
         $driverProperty = new ReflectionProperty(Loop::class, 'ioDriver');
         $driver = $driverProperty->getValue($loop);
+        if (!is_object($driver)) {
+            self::fail('The loop driver is not reflectable.');
+        }
         foreach (['readers', 'writers'] as $propertyName) {
             if (!property_exists($driver, $propertyName)) {
                 continue;
@@ -293,16 +376,21 @@ final class IoTimeoutTest extends TestCase
     private function timerCount(Loop $loop): int
     {
         $property = new ReflectionProperty(Loop::class, 'timers');
-        return $property->getValue($loop)->count();
+        $timer = $property->getValue($loop);
+        self::assertInstanceOf(\Omegaalfa\Loop\Timer::class, $timer);
+        return $timer->count();
     }
 
+    /** @return array{0: resource, 1: resource} */
     private function socketPair(): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
-        foreach ($pair as $stream) {
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+        foreach ([$pair[0], $pair[1]] as $stream) {
             stream_set_blocking($stream, false);
         }
-        return $pair;
+        return [$pair[0], $pair[1]];
     }
 }

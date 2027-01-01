@@ -13,6 +13,9 @@ final class BoundedChannel
 {
     /** @var SplDoublyLinkedList<mixed> */
     private SplDoublyLinkedList $messages;
+    /** @var array<int, mixed> Restored reservations, ordered before later buffered values. */
+    private array $restoredMessages = [];
+    private int $nextReceiveSequence = 0;
     /** @var array<int, ChannelWaiter> Insertion-ordered FIFO waiter queues. */
     private array $senders = [];
     /** @var array<int, ChannelWaiter> */
@@ -57,12 +60,13 @@ final class BoundedChannel
     private function pump(): void
     {
         while (true) {
-            if (!$this->messages->isEmpty() && $this->receivers !== []) {
+            if ($this->getQueueDepth() > 0 && $this->receivers !== []) {
                 $receiver = $this->takeReceiver();
                 if ($receiver === null) {
                     continue;
                 }
-                $this->reserveReceive($receiver, $this->messages->shift());
+                $sequence = array_key_first($this->restoredMessages);
+                $this->reserveReceive($receiver, $this->shiftMessage(), $sequence);
                 $this->schedule($receiver);
                 continue;
             }
@@ -72,7 +76,7 @@ final class BoundedChannel
                 if ($sender === null) {
                     continue;
                 }
-                if ($this->messages->isEmpty() && $this->receivers !== []) {
+                if ($this->getQueueDepth() === 0 && $this->receivers !== []) {
                     $receiver = $this->takeReceiver();
                     if ($receiver !== null) {
                         $this->reserveReceive($receiver, $sender->value);
@@ -110,9 +114,10 @@ final class BoundedChannel
         return null;
     }
 
-    private function reserveReceive(ChannelWaiter $receiver, mixed $value): void
+    private function reserveReceive(ChannelWaiter $receiver, mixed $value, ?int $sequence = null): void
     {
         $receiver->value = $value;
+        $receiver->receiveSequence = $sequence ?? $this->nextReceiveSequence++;
         $receiver->hasValue = true;
         $receiver->state = 'reserved';
         $this->reservedReceives++;
@@ -128,7 +133,18 @@ final class BoundedChannel
 
     private function occupancy(): int
     {
-        return $this->messages->count() + $this->reservedReceives;
+        return $this->getQueueDepth() + $this->reservedReceives;
+    }
+
+    private function shiftMessage(): mixed
+    {
+        if ($this->restoredMessages !== []) {
+            $sequence = array_key_first($this->restoredMessages);
+            $value = $this->restoredMessages[$sequence];
+            unset($this->restoredMessages[$sequence]);
+            return $value;
+        }
+        return $this->messages->shift();
     }
 
     private function takeSender(): ?ChannelWaiter
@@ -156,15 +172,15 @@ final class BoundedChannel
 
     private function recordDepth(): void
     {
-        $this->peakQueueDepth = max($this->peakQueueDepth, $this->messages->count());
+        $this->peakQueueDepth = max($this->peakQueueDepth, $this->getQueueDepth());
     }
 
     /** Receive the oldest value, suspending while the channel is empty. */
     public function receive(): mixed
     {
         $this->pump();
-        if (!$this->messages->isEmpty() && $this->receivers === []) {
-            $value = $this->messages->shift();
+        if ($this->getQueueDepth() > 0 && $this->receivers === []) {
+            $value = $this->shiftMessage();
             $this->pump();
             return $value;
         }
@@ -232,7 +248,7 @@ final class BoundedChannel
 
     public function getQueueDepth(): int
     {
-        return $this->messages->count();
+        return $this->messages->count() + count($this->restoredMessages);
     }
 
     public function getPeakQueueDepth(): int
@@ -266,7 +282,7 @@ final class BoundedChannel
      */
     public function getStats(): array
     {
-        $buffered = $this->messages->count();
+        $buffered = $this->getQueueDepth();
         $occupied = $buffered + $this->reservedReceives;
 
         return [
@@ -287,7 +303,7 @@ final class BoundedChannel
         if ($waiter->direction === 'send' && $this->closed) {
             throw new ChannelClosedException('Cannot send to a closed channel.');
         }
-        if ($waiter->direction === 'receive' && $this->closed && $this->messages->isEmpty()) {
+        if ($waiter->direction === 'receive' && $this->closed && $this->getQueueDepth() === 0) {
             throw new ChannelClosedException('Cannot receive from a closed and drained channel.');
         }
 
@@ -307,13 +323,17 @@ final class BoundedChannel
     {
         if ($waiter->state === 'queued') {
             if ($waiter->direction === 'send') {
-                unset($this->senders[$waiter->queueId]);
+                if ($waiter->queueId !== null) {
+                    unset($this->senders[$waiter->queueId]);
+                }
                 if ($this->senders === []) {
                     $this->senders = [];
                 }
                 $waiter->value = null;
             } else {
-                unset($this->receivers[$waiter->queueId]);
+                if ($waiter->queueId !== null) {
+                    unset($this->receivers[$waiter->queueId]);
+                }
                 if ($this->receivers === []) {
                     $this->receivers = [];
                 }
@@ -322,11 +342,14 @@ final class BoundedChannel
             $waiter->state = 'cancelled';
             $this->pump();
         } elseif ($waiter->state === 'reserved' && $waiter->direction === 'receive') {
-            if (!$waiter->hasValue || $this->reservedReceives < 1) {
+            if (!$waiter->hasValue || $this->reservedReceives < 1 || $waiter->receiveSequence === null) {
                 throw new LogicException('A reserved channel message could not be restored.');
             }
             $this->reservedReceives--;
-            $this->messages->unshift($waiter->value);
+            $this->restoredMessages[$waiter->receiveSequence] = $waiter->value;
+            if (count($this->restoredMessages) > 1) {
+                ksort($this->restoredMessages, SORT_NUMERIC);
+            }
             $waiter->value = null;
             $waiter->hasValue = false;
             $waiter->state = 'cancelled';

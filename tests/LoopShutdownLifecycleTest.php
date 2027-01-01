@@ -237,12 +237,15 @@ final class LoopShutdownLifecycleTest extends TestCase
         self::assertSame(Loop::SHUT_DOWN, $loop->getState());
     }
 
+    /** @return array{0: resource, 1: resource} */
     private function socketPair(): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
-        return $pair;
+        return [$pair[0], $pair[1]];
     }
 }

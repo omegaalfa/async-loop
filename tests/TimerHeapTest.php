@@ -49,12 +49,46 @@ final class TimerHeapTest extends TestCase
         self::assertSame(0, count($timers));
     }
 
+    /** @return iterable<string, array{0: array<mixed>}> */
+    public static function invalidTimerTuples(): iterable
+    {
+        yield 'missing deadline' => [[null, 1, static function (): void {
+        }]];
+        yield 'missing sequence' => [[10, null, static function (): void {
+        }]];
+        yield 'non integer deadline' => [['10', 1, static function (): void {
+        }]];
+        yield 'non integer sequence' => [[10, '1', static function (): void {
+        }]];
+        yield 'missing callback' => [[10, 1]];
+        yield 'non callable callback' => [[10, 1, 'callback']];
+    }
+
+    /** @param array<int, mixed> $tuple */
+    #[DataProvider('invalidTimerTuples')]
+    public function testInvalidLegacyTuplesAreRejected(array $tuple): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        (new Timer())->insert($tuple);
+    }
+
+    public function testInsertReturnsTheSplHeapSuccessValue(): void
+    {
+        $timer = new Timer();
+
+        self::assertTrue($timer->insert([10, 1, static function (): void {
+        }]));
+    }
+
     public function testIndexedRemovalIsIdempotentAndReleasesCapturedObjects(): void
     {
         $timers = new Timer();
         $payload = (object) ['data' => str_repeat('x', 4096)];
         $weak = WeakReference::create($payload);
         $callback = static function () use ($payload): void {
+            if ($payload->data === '') {
+                throw new LogicException('Timer payload was lost.');
+            }
         };
         $node = $timers->schedule(100, 1, $callback);
         unset($payload, $callback);
@@ -66,6 +100,77 @@ final class TimerHeapTest extends TestCase
         self::assertNull($weak->get());
         self::assertFalse($timers->hasActiveTimers());
         self::assertNull($node->callback);
+    }
+
+    public function testCompactionPreservesLiveTimersAfterRemovingStaleNodes(): void
+    {
+        $timers = new Timer();
+        $removedFirst = $timers->schedule(10, 1, static function (): void {
+        });
+        $live = $timers->schedule(20, 2, static function (): void {
+        });
+        $removedLast = $timers->schedule(30, 3, static function (): void {
+        });
+
+        self::assertTrue($timers->remove($removedFirst));
+        self::assertSame(2, count($timers));
+        self::assertTrue($timers->remove($removedLast));
+
+        self::assertSame(1, count($timers));
+        self::assertSame(0, $timers->getTombstoneCount());
+        self::assertSame($live, $timers->peekNext());
+    }
+
+    public function testCompactionStartsWhenStaleAndLiveCountsAreEqual(): void
+    {
+        $timers = new Timer();
+        $removed = $timers->schedule(10, 1, static function (): void {
+        });
+        $live = $timers->schedule(20, 2, static function (): void {
+        });
+
+        self::assertTrue($timers->remove($removed));
+        self::assertSame(1, count($timers));
+        self::assertSame(0, $timers->getTombstoneCount());
+        self::assertSame($live, $timers->peekNext());
+    }
+
+    public function testClearInvalidatesEveryPendingTimerAndReleasesCallbacks(): void
+    {
+        $timers = new Timer();
+        $first = $timers->schedule(10, 1, static function (): void {
+        });
+        $second = $timers->schedule(20, 2, static function (): void {
+        });
+
+        $timers->clear();
+
+        self::assertSame(0, count($timers));
+        self::assertSame(0, $timers->getTombstoneCount());
+        self::assertFalse($first->active);
+        self::assertFalse($second->active);
+        self::assertNull($first->callback);
+        self::assertNull($second->callback);
+        self::assertNull($timers->peekNext());
+    }
+
+    public function testCallbackRemovalRetainsOtherCallbacksAndTheirOrder(): void
+    {
+        $timers = new Timer();
+        $removed = static function (): void {
+        };
+        $kept = static function (): void {
+        };
+        $firstKept = $timers->schedule(10, 1, $kept);
+        $timers->schedule(15, 2, $removed);
+        $secondKept = $timers->schedule(20, 3, $kept);
+
+        $timers->removeCallback($removed);
+
+        self::assertSame(2, count($timers));
+        self::assertSame($firstKept, $timers->extractNext());
+        self::assertSame($secondKept, $timers->extractNext());
+        self::assertTrue($timers->isEmpty());
     }
 
     public function testExtractedTimerCannotBeRemovedOrRetainedAsPending(): void
@@ -96,6 +201,7 @@ final class TimerHeapTest extends TestCase
         self::assertSame($count, $completed);
     }
 
+    /** @return iterable<string, array{0: int}> */
     public static function timerCounts(): iterable
     {
         yield '100 timers' => [100];
@@ -148,6 +254,9 @@ final class TimerHeapTest extends TestCase
             $payload = (object) ['data' => str_repeat('p', 4096)];
             $weakPayloads[] = WeakReference::create($payload);
             $callback = static function () use ($payload): void {
+                if ($payload->data === '') {
+                    throw new LogicException('Timer payload was lost.');
+                }
             };
             $nodes[] = $timers->schedule(1_000_000 + $i, $i, $callback);
             unset($payload, $callback);
@@ -194,6 +303,7 @@ final class TimerHeapTest extends TestCase
         self::assertSame(1000, $finallyCount);
         self::assertSame(1000, count(array_filter($tasks, static fn (Task $task): bool => $task->getState() === Task::CANCELLED)));
         $timers = (new ReflectionProperty(Loop::class, 'timers'))->getValue($loop);
+        self::assertInstanceOf(Timer::class, $timers);
         self::assertTrue($timers->isEmpty());
     }
 
