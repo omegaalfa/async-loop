@@ -16,6 +16,7 @@ All notable changes to this project are documented here.
 - Update the CI matrix for PHP 8.1–8.6 and align the coding-standard tooling.
 - Publish the English and Brazilian Portuguese documentation, security policy,
   contribution guide, and benchmark setup.
+- Add reproducible scheduler and multi-implementation benchmark runners.
 
 - Clarify the public API, lifecycle contracts, I/O fallback limits, and
   benchmark methodology.
