@@ -21,7 +21,7 @@ function resetLoop(): void
     (new ReflectionProperty(Loop::class, 'instance'))->setValue(null, null);
 }
 
-/** @return list<WeakReference> */
+/** @return list<WeakReference<Task>> */
 function reproduce(string $case): array
 {
     resetLoop();
@@ -38,7 +38,7 @@ function reproduce(string $case): array
         $references = [WeakReference::create($task)];
         try {
             $task->await();
-        } catch (LogicException) {
+        } catch (RuntimeException) {
         }
         try {
             $task->await();
