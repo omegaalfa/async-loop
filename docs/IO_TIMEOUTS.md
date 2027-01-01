@@ -1,5 +1,7 @@
 # Timeouts for I/O waits
 
+[English](IO_TIMEOUTS.md) | [Português Brasil](pt-BR/IO_TIMEOUTS.md)
+
 `Loop::waitReadable()` and `Loop::waitWritable()` accept an optional timeout in
 seconds:
 

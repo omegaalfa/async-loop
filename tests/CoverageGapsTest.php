@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Omegaalfa\Loop\Loop;
+use Omegaalfa\Loop\PollDriver;
 use Omegaalfa\Loop\Semaphore;
 use Omegaalfa\Loop\StreamSelectDriver;
 use Omegaalfa\Loop\StreamClosedException;
@@ -11,6 +12,7 @@ use Omegaalfa\Loop\Task;
 use Omegaalfa\Loop\Timer;
 use Omegaalfa\Loop\TimerNode;
 use PHPUnit\Framework\TestCase;
+
 use function Omegaalfa\Loop\async;
 use function Omegaalfa\Loop\await;
 use function Omegaalfa\Loop\pause;
@@ -29,8 +31,10 @@ final class CoverageGapsTest extends TestCase
     public function testFunctionalHelpersComposePauseAwaitAndNonBlockingIo(): void
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
-        [$reader, $writer] = $pair;
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+        [$reader, $writer] = [$pair[0], $pair[1]];
         stream_set_blocking($reader, false);
         stream_set_blocking($writer, false);
 
@@ -48,7 +52,9 @@ final class CoverageGapsTest extends TestCase
             pause();
             await($writeTask);
 
-            return await($readTask);
+            $value = await($readTask);
+            self::assertIsString($value);
+            return $value;
         });
 
         self::assertSame('x', $result);
@@ -66,16 +72,18 @@ final class CoverageGapsTest extends TestCase
 
             return 'resumed';
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame(Task::SUSPENDED, $task->getState());
         $loop->resumeFiber($task->getFiber());
         self::assertSame('resumed', $task->await());
 
-        $foreignFiber = new Fiber(static fn() => null);
+        $foreignFiber = new Fiber(static function (): void {
+            Fiber::suspend();
+        });
         $this->expectException(LogicException::class);
-        $loop->resumeFiber($foreignFiber);
+        (new ReflectionMethod($loop, 'resumeFiber'))->invoke($loop, $foreignFiber);
     }
 
     public function testSemaphoreRejectsNonPositiveCapacity(): void
@@ -87,7 +95,7 @@ final class CoverageGapsTest extends TestCase
     public function testTimerLegacyExtractReturnsTheExpectedTuple(): void
     {
         $timer = new Timer();
-        $callback = static fn(): null => null;
+        $callback = static fn (): mixed => null;
         $timer->insert([123, 7, $callback]);
 
         self::assertSame([123, 7, $callback], $timer->extract());
@@ -97,8 +105,8 @@ final class CoverageGapsTest extends TestCase
     public function testTimerRemovalKeepsUnmatchedCallbacksAndRejectsInvalidEntries(): void
     {
         $timer = new Timer();
-        $removed = static fn(): null => null;
-        $kept = static fn(): null => null;
+        $removed = static fn (): mixed => null;
+        $kept = static fn (): mixed => null;
         $timer->insert([10, 1, $removed]);
         $timer->insert([20, 2, $kept]);
         $timer->removeCallback($removed);
@@ -128,8 +136,8 @@ final class CoverageGapsTest extends TestCase
     public function testTimerHeapDiscardsTombstonesAndRejectsEmptyExtraction(): void
     {
         $timer = new Timer();
-        $first = $timer->schedule(10, 1, static fn(): null => null);
-        $retained = static fn(): null => null;
+        $first = $timer->schedule(10, 1, static fn (): mixed => null);
+        $retained = static fn (): mixed => null;
         $timer->schedule(20, 2, $retained);
         $timer->schedule(30, 3, $retained);
         self::assertTrue($timer->remove($first));
@@ -146,8 +154,8 @@ final class CoverageGapsTest extends TestCase
     public function testCallbackRemovalAlsoDiscardsAnUnvisitedTombstone(): void
     {
         $timer = new Timer();
-        $removedNode = $timer->schedule(10, 1, static fn(): null => null);
-        $callback = static fn(): null => null;
+        $removedNode = $timer->schedule(10, 1, static fn (): mixed => null);
+        $callback = static fn (): mixed => null;
         $timer->schedule(20, 2, $callback);
         $timer->schedule(30, 3, $callback);
         self::assertTrue($timer->remove($removedNode));
@@ -162,14 +170,14 @@ final class CoverageGapsTest extends TestCase
     {
         $driver = new StreamSelectDriver();
         try {
-            $driver->registerRead(1, 1, null);
+            (new ReflectionMethod($driver, 'registerRead'))->invoke($driver, 1, 1, null);
             self::fail('Expected an invalid stream to be rejected.');
         } catch (InvalidArgumentException $error) {
             self::assertSame('I/O waits require an open stream resource.', $error->getMessage());
         }
 
         try {
-            $driver->registerWrite(1, 1, 123);
+            (new ReflectionMethod($driver, 'registerWrite'))->invoke($driver, 1, 1, 123);
             self::fail('Expected an invalid stream value to be rejected.');
         } catch (InvalidArgumentException $error) {
             self::assertSame('I/O waits require an open stream resource.', $error->getMessage());
@@ -228,5 +236,77 @@ final class CoverageGapsTest extends TestCase
             fclose($stream);
             $driver->clear();
         }
+    }
+
+    public function testStreamSelectUsesAnIndefiniteTimeoutForARegisteredWritableStream(): void
+    {
+        $driver = new StreamSelectDriver();
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+
+        $driver->registerWrite((int) $pair[0], 1, $pair[0]);
+        $events = $driver->wait(null);
+
+        self::assertCount(1, $events);
+        self::assertSame('write', $events[0]->operation);
+        fclose($pair[0]);
+        fclose($pair[1]);
+    }
+
+    public function testStreamSelectSleepsForAPositiveFiniteTimeoutWithoutWatches(): void
+    {
+        $driver = new StreamSelectDriver();
+        $started = hrtime(true);
+
+        self::assertSame([], $driver->wait(20_000_000));
+
+        $elapsed = hrtime(true) - $started;
+        self::assertGreaterThanOrEqual(15_000_000, $elapsed);
+        self::assertLessThan(200_000_000, $elapsed);
+    }
+
+    public function testPollDriverRejectsNonStreamRegistrations(): void
+    {
+        if (!PollDriver::isAvailable()) {
+            self::markTestSkipped('The native poll backend is unavailable.');
+        }
+
+        $driver = new PollDriver();
+        $this->expectException(InvalidArgumentException::class);
+        (new ReflectionMethod($driver, 'registerRead'))->invoke($driver, 1, 1, null);
+    }
+
+    public function testNativePollWatchTracksEachInterestCombination(): void
+    {
+        if (!PollDriver::isAvailable()) {
+            self::markTestSkipped('The native poll backend is unavailable.');
+        }
+
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+        [$stream, $peer] = $pair;
+        stream_set_blocking($stream, false);
+        $context = new \Io\Poll\Context();
+        $watcher = $context->add(new \StreamPollHandle($stream), [\Io\Poll\Event::Read], 7);
+        $watch = new \Omegaalfa\Loop\PollWatch($watcher, $stream);
+
+        self::assertSame([], $watch->events());
+        $watch->setGeneration(\Io\Poll\Event::Read, 11);
+        self::assertSame([\Io\Poll\Event::Read], $watch->events());
+        self::assertSame(11, $watch->generation(\Io\Poll\Event::Read));
+        $watch->setGeneration(\Io\Poll\Event::Write, 12);
+        self::assertSame([\Io\Poll\Event::Read, \Io\Poll\Event::Write], $watch->events());
+        self::assertFalse($watch->isIdle());
+        $watch->setGeneration(\Io\Poll\Event::Read, null);
+        self::assertSame([\Io\Poll\Event::Write], $watch->events());
+        $watch->setGeneration(\Io\Poll\Event::Write, null);
+        self::assertTrue($watch->isIdle());
+        self::assertSame([], $watch->events());
+        fclose($stream);
+        fclose($peer);
     }
 }

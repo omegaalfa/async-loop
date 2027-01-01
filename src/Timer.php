@@ -27,10 +27,14 @@ final class Timer extends \SplHeap
     public function insert(mixed $value)
     {
         if (is_array($value)) {
-            if (!isset($value[0], $value[1]) || !(($value[2] ?? null) instanceof \Closure)) {
+            if (!isset($value[0], $value[1])
+                || !is_int($value[0])
+                || !is_int($value[1])
+                || !(($value[2] ?? null) instanceof \Closure)
+            ) {
                 throw new \InvalidArgumentException('Timer entries must contain a deadline, sequence, and Closure.');
             }
-            $value = new TimerNode((int) $value[0], (int) $value[1], $value[2]);
+            $value = new TimerNode($value[0], $value[1], $value[2]);
         }
         if (!$value instanceof TimerNode || !$value->active) {
             throw new \InvalidArgumentException('Timer heap entries must be active TimerNode instances or legacy timer tuples.');
@@ -42,32 +46,10 @@ final class Timer extends \SplHeap
         return true;
     }
 
-    public function extract(): mixed
-    {
-        $node = $this->extractNext();
-        return [$node->at, $node->sequence, $node->callback];
-    }
-
     public function top(): mixed
     {
         $node = $this->peekNext() ?? throw new UnderflowException('Cannot inspect an empty timer queue.');
         return [$node->at, $node->sequence, $node->callback];
-    }
-
-    public function isEmpty(): bool
-    {
-        return !$this->hasActiveTimers();
-    }
-
-    public function count(): int
-    {
-        return $this->activeCount;
-    }
-
-    /** Number of invalidated heap nodes awaiting extraction or compaction. */
-    public function getTombstoneCount(): int
-    {
-        return $this->tombstoneCount;
     }
 
     public function peekNext(): ?TimerNode
@@ -86,6 +68,22 @@ final class Timer extends \SplHeap
         return null;
     }
 
+    public function isEmpty(): bool
+    {
+        return !$this->hasActiveTimers();
+    }
+
+    public function hasActiveTimers(): bool
+    {
+        return $this->peekNext() !== null;
+    }
+
+    public function extract(): mixed
+    {
+        $node = $this->extractNext();
+        return [$node->at, $node->sequence, $node->callback];
+    }
+
     public function extractNext(): TimerNode
     {
         $node = $this->peekNext();
@@ -98,6 +96,17 @@ final class Timer extends \SplHeap
         $this->activeCount--;
 
         return $node;
+    }
+
+    public function count(): int
+    {
+        return max(0, $this->activeCount);
+    }
+
+    /** Number of invalidated heap nodes awaiting extraction or compaction. */
+    public function getTombstoneCount(): int
+    {
+        return $this->tombstoneCount;
     }
 
     /** Invalidate a pending timer and release its closure immediately. */
@@ -116,9 +125,31 @@ final class Timer extends \SplHeap
         return true;
     }
 
-    public function hasActiveTimers(): bool
+    private function compactIfNeeded(): void
     {
-        return $this->peekNext() !== null;
+        // Bound stale nodes by the number of live timers. This avoids an
+        // arbitrary heap-size threshold and guarantees an empty live queue
+        // is physically compacted as its last entries are invalidated.
+        if ($this->tombstoneCount < $this->activeCount) {
+            return;
+        }
+
+        $active = [];
+        while (!parent::isEmpty()) {
+            /** @var TimerNode $node */
+            $node = parent::extract();
+            if ($node->active) {
+                $active[] = $node;
+            } else {
+                $node->callback = null;
+            }
+        }
+
+        foreach ($active as $node) {
+            parent::insert($node);
+        }
+
+        $this->tombstoneCount = 0;
     }
 
     /** Clear every pending callback and heap node during shutdown. */
@@ -160,33 +191,6 @@ final class Timer extends \SplHeap
         foreach ($retained as $node) {
             parent::insert($node);
         }
-        $this->tombstoneCount = 0;
-    }
-
-    private function compactIfNeeded(): void
-    {
-        // Bound stale nodes by the number of live timers. This avoids an
-        // arbitrary heap-size threshold and guarantees an empty live queue
-        // is physically compacted as its last entries are invalidated.
-        if ($this->tombstoneCount < $this->activeCount) {
-            return;
-        }
-
-        $active = [];
-        while (!parent::isEmpty()) {
-            /** @var TimerNode $node */
-            $node = parent::extract();
-            if ($node->active) {
-                $active[] = $node;
-            } else {
-                $node->callback = null;
-            }
-        }
-
-        foreach ($active as $node) {
-            parent::insert($node);
-        }
-
         $this->tombstoneCount = 0;
     }
 

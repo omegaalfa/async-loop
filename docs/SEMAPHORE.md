@@ -1,5 +1,7 @@
 # Semaphore and operation backpressure
 
+[English](SEMAPHORE.md) | [Português Brasil](pt-BR/SEMAPHORE.md)
+
 `Omegaalfa\Loop\Semaphore` limits the number of operations that have acquired a
 slot. Construct it with a positive capacity and run each asynchronous operation
 inside `withPermit()`:
@@ -50,8 +52,9 @@ Tasks from continuing to use the Loop after cleanup.
 
 ## Benchmarks
 
-Compare a burst of 1,000 1 ms asynchronous operations without a limit and with
-limits of 10, 50, and 100:
+The extended semaphore benchmark is versioned under `benchmarks/`. Compare a
+burst of 1,000 1 ms asynchronous operations without a
+limit and with limits of 10, 50, and 100:
 
 ```sh
 php benchmarks/run.php \

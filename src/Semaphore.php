@@ -34,6 +34,50 @@ final class Semaphore
         }
     }
 
+    private function acquire(): void
+    {
+        if ($this->closed) {
+            throw new SemaphoreClosedException('Semaphore is closed.');
+        }
+        if ($this->active < $this->capacity && $this->waiters === []) {
+            $this->active++;
+            return;
+        }
+
+        Loop::get()->suspendOnSemaphore($this);
+    }
+
+    private function release(): void
+    {
+        if ($this->active < 1) {
+            throw new LogicException('Cannot release a semaphore slot that is not held.');
+        }
+        if (!$this->closed && $this->grantNext()) {
+            return;
+        }
+        $this->active--;
+    }
+
+    private function grantNext(): bool
+    {
+        while ($this->waiters !== []) {
+            $id = array_key_first($this->waiters);
+            $handle = $this->waiters[$id];
+            unset($this->waiters[$id]);
+            if ($this->waiters === []) {
+                $this->waiters = [];
+            }
+            $handle->semaphoreQueueId = null;
+            if (!$handle->active) {
+                continue;
+            }
+            $handle->semaphoreGranted = true;
+            Loop::get()->scheduleWake($handle);
+            return true;
+        }
+        return false;
+    }
+
     /** Close once and fail every task that is still queued for a slot. */
     public function close(): void
     {
@@ -109,6 +153,14 @@ final class Semaphore
         }
     }
 
+    private function grantNextOrRelease(): void
+    {
+        if (!$this->closed && $this->grantNext()) {
+            return;
+        }
+        $this->active--;
+    }
+
     /** @internal Mark the handoff consumed before Loop removes the wait handle. */
     public function consumeGrant(WaitHandle $handle): void
     {
@@ -118,57 +170,5 @@ final class Semaphore
         $handle->semaphoreGranted = false;
         $handle->semaphoreQueueId = null;
         $handle->semaphore = null;
-    }
-
-    private function acquire(): void
-    {
-        if ($this->closed) {
-            throw new SemaphoreClosedException('Semaphore is closed.');
-        }
-        if ($this->active < $this->capacity && $this->waiters === []) {
-            $this->active++;
-            return;
-        }
-
-        Loop::get()->suspendOnSemaphore($this);
-    }
-
-    private function release(): void
-    {
-        if ($this->active < 1) {
-            throw new LogicException('Cannot release a semaphore slot that is not held.');
-        }
-        if (!$this->closed && $this->grantNext()) {
-            return;
-        }
-        $this->active--;
-    }
-
-    private function grantNextOrRelease(): void
-    {
-        if (!$this->closed && $this->grantNext()) {
-            return;
-        }
-        $this->active--;
-    }
-
-    private function grantNext(): bool
-    {
-        while ($this->waiters !== []) {
-            $id = array_key_first($this->waiters);
-            $handle = $this->waiters[$id];
-            unset($this->waiters[$id]);
-            if ($this->waiters === []) {
-                $this->waiters = [];
-            }
-            $handle->semaphoreQueueId = null;
-            if (!$handle->active) {
-                continue;
-            }
-            $handle->semaphoreGranted = true;
-            Loop::get()->scheduleWake($handle);
-            return true;
-        }
-        return false;
     }
 }

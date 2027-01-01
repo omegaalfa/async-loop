@@ -20,6 +20,13 @@ final class StreamSelectDriver implements IoDriver
         $this->readers[$streamId] = ['stream' => $stream, 'generation' => $generation];
     }
 
+    private function assertStream(mixed $stream): void
+    {
+        if (!is_resource($stream) || get_resource_type($stream) !== 'stream') {
+            throw new InvalidArgumentException('I/O waits require an open stream resource.');
+        }
+    }
+
     public function registerWrite(int $streamId, int $generation, $stream): void
     {
         $this->assertStream($stream);
@@ -67,7 +74,7 @@ final class StreamSelectDriver implements IoDriver
             $seconds = null;
             $microseconds = null;
         } else {
-            $totalMicroseconds = (int) ceil($timeoutNs / 1000);
+            $totalMicroseconds = (int)ceil($timeoutNs / 1000);
             $seconds = intdiv($totalMicroseconds, 1_000_000);
             $microseconds = $totalMicroseconds % 1_000_000;
         }
@@ -97,32 +104,19 @@ final class StreamSelectDriver implements IoDriver
         }
 
         foreach ($read as $stream) {
-            $id = (int) $stream;
+            $id = (int)$stream;
             if (isset($this->readers[$id])) {
                 $events[] = new IoEvent($id, $this->readers[$id]['generation'], 'read');
             }
         }
         foreach ($write as $stream) {
-            $id = (int) $stream;
+            $id = (int)$stream;
             if (isset($this->writers[$id])) {
                 $events[] = new IoEvent($id, $this->writers[$id]['generation'], 'write');
             }
         }
 
         return $events;
-    }
-
-    public function clear(): void
-    {
-        $this->readers = [];
-        $this->writers = [];
-    }
-
-    private function assertStream(mixed $stream): void
-    {
-        if (!is_resource($stream) || get_resource_type($stream) !== 'stream') {
-            throw new InvalidArgumentException('I/O waits require an open stream resource.');
-        }
     }
 
     /** @return list<IoEvent> */
@@ -147,5 +141,11 @@ final class StreamSelectDriver implements IoDriver
     private function wasInterrupted(?string $warning): bool
     {
         return $warning !== null && preg_match('/interrupted(?: system call| by signal)/i', $warning) === 1;
+    }
+
+    public function clear(): void
+    {
+        $this->readers = [];
+        $this->writers = [];
     }
 }

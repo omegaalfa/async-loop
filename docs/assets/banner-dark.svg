@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
+  <title id="title">Async Loop</title>
+  <desc id="desc">Cooperative concurrency for PHP. An original loop mark connects three execution paths.</desc>
+  <rect width="1280" height="360" rx="16" fill="#0d1117"/>
+  <path d="M48 310H1232" stroke="#303b49"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M930 91H1024C1090 91 1124 127 1124 180S1090 269 1024 269H930" stroke="#303b49" stroke-width="2"/>
+    <path d="M910 128H1002C1041 128 1066 149 1066 180S1041 232 1002 232H910" stroke="#60dbc4" stroke-width="8"/>
+    <path d="M910 180H1144" stroke="#303b49" stroke-width="2"/>
+    <path d="m932 214-20 18 20 18" stroke="#60dbc4" stroke-width="8"/>
+  </g>
+  <circle cx="910" cy="128" r="7" fill="#60dbc4"/>
+  <circle cx="1144" cy="180" r="5" fill="#9daab8"/>
+  <text x="64" y="76" fill="#9daab8" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15" letter-spacing="2">OMEGAALFA / PHP</text>
+  <text x="60" y="171" fill="#f0f6fc" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="76" font-weight="650" letter-spacing="-3">Async Loop</text>
+  <text x="64" y="221" fill="#9daab8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="23">Cooperative concurrency for PHP.</text>
+  <text x="64" y="281" fill="#60dbc4" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="15">FIBERS   /   TIMERS   /   NON-BLOCKING I/O</text>
+</svg>

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        php: ["8.6"]
+        php: ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
 
     name: ⚙️ Running test for PHP ${{ matrix.php }}
 
@@ -23,29 +23,14 @@ jobs:
 
       - name: 🧮 Determine commit range
         id: commit-range
-        run: |
-          git fetch --prune
-          LAST_COMMIT=$(git rev-parse ${{ github.event.before }} || git rev-parse HEAD~1)
-          CURRENT_COMMIT=$(git rev-parse HEAD)
-          echo "LAST_COMMIT=$LAST_COMMIT" >> $GITHUB_ENV
-          echo "CURRENT_COMMIT=$CURRENT_COMMIT" >> $GITHUB_ENV
-          echo "Debug: Commit range $LAST_COMMIT..$CURRENT_COMMIT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
+        run: bash .github/scripts/commit-range.sh
 
       - name: ✅ Check commit messages (Conventional Commits)
-        run: |
-          # Ignora merge commits e captura as mensagens do intervalo.
-          COMMITS=$(git log --format='%s' "${LAST_COMMIT}..${CURRENT_COMMIT}" | grep -v '^Merge pull request' || true)
-          echo "Debug: All commits in range:"
-          echo "$COMMITS"
-
-          # Aceita tipos com ou sem scope e com breaking marker opcional.
-          INVALID_COMMITS=$(printf '%s\n' "$COMMITS" | grep -Ev '^(feat|fix|docs|style|refactor|test|build|perf|ci|chore|revert|wip)(\([^)]+\))?!?: .+' || true)
-          if [ -n "$INVALID_COMMITS" ]; then
-            echo "❌ Invalid Conventional Commit messages:"
-            echo "$INVALID_COMMITS"
-            exit 1
-          fi
-          echo "✅ All commit messages are valid."
+        run: bash .github/scripts/check-commit-messages.sh
 
       - name: 🧰 Setup PHP
         uses: shivammathur/setup-php@v2
@@ -53,17 +38,42 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: xdebug
 
+      - name: Locate Composer download cache
+        id: composer-cache-dir
+        run: echo "path=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
       - name: 📦 Cache Composer packages
         id: composer-cache
         uses: actions/cache@v4
         with:
-          path: vendor
-          key: ${{ runner.os }}-php-${{ hashFiles('**/composer.lock') }}
+          path: ${{ steps.composer-cache-dir.outputs.path }}
+          key: ${{ runner.os }}-php-${{ matrix.php }}-composer-${{ hashFiles('composer.json', 'composer.lock') }}
           restore-keys: |
-            ${{ runner.os }}-php-
+            ${{ runner.os }}-php-${{ matrix.php }}-composer-
 
       - name: 📥 Install dependencies
         run: composer install --no-progress --prefer-dist --optimize-autoloader
 
       - name: ✅ Run PHPUnit tests
-        run: ./vendor/bin/phpunit --testdox tests
+        run: php -d xdebug.mode=off vendor/bin/phpunit --testdox tests
+
+  quality:
+    name: 🔎 Static analysis and coding standards
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v7
+
+      - name: 🧰 Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+
+      - name: 📥 Install dependencies
+        run: composer install --no-progress --prefer-dist --optimize-autoloader
+
+      - name: ✅ PHPStan
+        run: composer quality:stan
+
+      - name: ✅ PHP-CS-Fixer
+        run: composer quality:cs

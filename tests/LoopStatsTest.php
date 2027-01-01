@@ -20,13 +20,28 @@ final class LoopStatsTest extends TestCase
         (new ReflectionProperty(Loop::class, 'instance'))->setValue(null, null);
     }
 
+    public function testFirstSnapshotBuildsStateCountsFromQueuedTasks(): void
+    {
+        (new ReflectionProperty(Task::class, 'statsTrackingEnabled'))->setValue(null, false);
+        $loop = Loop::get();
+        $task = new Task(static fn (): string => 'done');
+
+        $stats = $loop->getStats();
+
+        self::assertSame(1, $stats['tasks']['by_state']['queued']);
+        self::assertSame(1, $stats['tasks']['active']);
+        self::assertTrue($task->cancel());
+        $loop->run();
+    }
+
     public function testSnapshotTracksQueuedRunningSuspendedAndTerminalTaskTotals(): void
     {
         $loop = Loop::get();
-        $runningSnapshot = null;
+        $loop->taskStateChanged(Task::QUEUED, Task::QUEUED);
+        $runningSnapshot = ['stats' => null];
         $task = new Task(static function () use ($loop, &$runningSnapshot): void {
-            $runningSnapshot = $loop->getStats();
-            $loop->defer(static fn() => $loop->stop());
+            $runningSnapshot['stats'] = $loop->getStats();
+            $loop->defer(static fn () => $loop->stop());
             try {
                 $loop->sleep(60);
             } finally {
@@ -40,7 +55,8 @@ final class LoopStatsTest extends TestCase
         self::assertSame(1, $queued['callbacks_ready']);
 
         $loop->run();
-        self::assertSame(1, $runningSnapshot['tasks']['by_state']['running']);
+        self::assertIsArray($runningSnapshot['stats']);
+        self::assertSame(1, $runningSnapshot['stats']['tasks']['by_state']['running']);
         self::assertSame(1, $loop->getStats()['tasks']['by_state']['suspended']);
         self::assertSame(1, $loop->getStats()['timers']['active']);
         self::assertGreaterThan(0, $loop->getStats()['cycles']);
@@ -59,10 +75,10 @@ final class LoopStatsTest extends TestCase
     public function testQueuedCancellationCompletionAndFailureTotalsAreIncremental(): void
     {
         $loop = Loop::get();
-        $queuedCancellation = new Task(static fn() => self::fail('A canceled queued Task must not run.'));
+        $queuedCancellation = new Task(static fn () => self::fail('A canceled queued Task must not run.'));
         self::assertTrue($queuedCancellation->cancel());
 
-        $completed = new Task(static fn(): string => 'done');
+        $completed = new Task(static fn (): string => 'done');
         self::assertSame('done', $completed->await());
 
         $failed = new Task(static function (): never {
@@ -91,9 +107,9 @@ final class LoopStatsTest extends TestCase
         $loop = Loop::get();
         $tasks = [];
         for ($i = 0; $i < 3; $i++) {
-            $tasks[] = new Task(static fn() => Loop::get()->sleep(60));
+            $tasks[] = new Task(static fn () => Loop::get()->sleep(60));
         }
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame(3, $loop->getStats()['timers']['active']);
@@ -108,7 +124,7 @@ final class LoopStatsTest extends TestCase
         self::assertSame(0, $loop->getStats()['timers']['active']);
         self::assertSame(0, $loop->getStats()['timers']['invalidated']);
 
-        $expired = new Task(static fn() => Loop::get()->sleep(0.001));
+        $expired = new Task(static fn () => Loop::get()->sleep(0.001));
         $expired->await();
         self::assertSame(0, $loop->getStats()['timers']['active']);
         self::assertSame(0, $loop->getStats()['timers']['invalidated']);
@@ -118,11 +134,13 @@ final class LoopStatsTest extends TestCase
     {
         $loop = Loop::get();
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
-        [$reader, $peer] = $pair;
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
+        [$reader, $peer] = [$pair[0], $pair[1]];
         stream_set_blocking($reader, false);
-        $waiting = new Task(static fn() => $loop->waitReadable($reader));
-        $loop->defer(static fn() => $loop->stop());
+        $waiting = new Task(static fn () => $loop->waitReadable($reader));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         self::assertSame(1, $loop->getStats()['io']['read_watches']);
 
@@ -150,7 +168,7 @@ final class LoopStatsTest extends TestCase
 
     public function testTelemetryCountsTicksIoAndFiberTransitionsWithoutDetailedTimingByDefault(): void
     {
-        $loop = Loop::get(new class implements IoDriver {
+        $loop = Loop::get(new class () implements IoDriver {
             private ?IoEvent $event = null;
             private bool $returned = false;
 
@@ -159,9 +177,15 @@ final class LoopStatsTest extends TestCase
                 $this->event = new IoEvent($streamId, $generation, 'read');
             }
 
-            public function registerWrite(int $streamId, int $generation, $stream): void {}
-            public function removeRead(int $streamId, int $generation): void {}
-            public function removeWrite(int $streamId, int $generation): void {}
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
+            public function removeRead(int $streamId, int $generation): void
+            {
+            }
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
 
             public function wait(?int $timeoutNs): array
             {
@@ -173,7 +197,9 @@ final class LoopStatsTest extends TestCase
                 return [$this->event];
             }
 
-            public function clear(): void {}
+            public function clear(): void
+            {
+            }
         });
 
         $initial = $loop->getStats();
@@ -205,7 +231,7 @@ final class LoopStatsTest extends TestCase
 
     public function testDetailedTelemetryExposesAccumulatedPollTime(): void
     {
-        $loop = Loop::get(new class implements IoDriver {
+        $loop = Loop::get(new class () implements IoDriver {
             private ?IoEvent $event = null;
             private bool $returned = false;
 
@@ -214,9 +240,15 @@ final class LoopStatsTest extends TestCase
                 $this->event = new IoEvent($streamId, $generation, 'read');
             }
 
-            public function registerWrite(int $streamId, int $generation, $stream): void {}
-            public function removeRead(int $streamId, int $generation): void {}
-            public function removeWrite(int $streamId, int $generation): void {}
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
+            public function removeRead(int $streamId, int $generation): void
+            {
+            }
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
 
             public function wait(?int $timeoutNs): array
             {
@@ -228,7 +260,9 @@ final class LoopStatsTest extends TestCase
                 return [$this->event];
             }
 
-            public function clear(): void {}
+            public function clear(): void
+            {
+            }
         });
         $loop->enableDetailedTelemetry();
 
@@ -241,9 +275,9 @@ final class LoopStatsTest extends TestCase
         $task->await();
         $stats = $loop->getStats();
 
-        self::assertArrayHasKey('poll_time_ns', $stats);
-        self::assertIsInt($stats['poll_time_ns']);
-        self::assertGreaterThanOrEqual(0, $stats['poll_time_ns']);
+        $pollTime = $stats['poll_time_ns'] ?? null;
+        self::assertIsInt($pollTime);
+        self::assertGreaterThanOrEqual(0, $pollTime);
         fclose($reader);
         fclose($peer);
     }
@@ -252,9 +286,9 @@ final class LoopStatsTest extends TestCase
     {
         $loop = Loop::get();
         $semaphore = new Semaphore(1);
-        $holder = new Task(static fn() => $semaphore->withPermit(static fn() => Loop::get()->sleep(60)));
-        $waiter = new Task(static fn() => $semaphore->withPermit(static fn() => null));
-        $loop->defer(static fn() => $loop->stop());
+        $holder = new Task(static fn () => $semaphore->withPermit(static fn () => Loop::get()->sleep(60)));
+        $waiter = new Task(static fn () => $semaphore->withPermit(static fn () => null));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         self::assertSame([
@@ -280,8 +314,8 @@ final class LoopStatsTest extends TestCase
         $channel = new BoundedChannel(1);
         self::assertSame(1, $channel->getStats()['capacity_available']);
 
-        $consumer = new Task(static fn() => $channel->receive());
-        $loop->run(static fn(): bool => $channel->getWaitingReceivers() === 1);
+        $consumer = new Task(static fn () => $channel->receive());
+        $loop->run(static fn (): bool => $channel->getWaitingReceivers() === 1);
         $channel->send('reserved');
         self::assertSame([
             'capacity' => 1,
@@ -303,14 +337,18 @@ final class LoopStatsTest extends TestCase
         $channel->close();
         self::assertSame('closed', $channel->getStats()['state']);
         self::assertSame(0, $channel->getStats()['capacity_occupied']);
-        try { $consumer->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
+        try {
+            $consumer->await();
+            self::fail('Expected cancellation.');
+        } catch (TaskCancelled) {
+        }
     }
 
     public function testStatsRemainConsistentAfterThousandsOfTasksAndDoNotRetainResults(): void
     {
         $loop = Loop::get();
         for ($i = 0; $i < 2_000; $i++) {
-            new Task(static fn(): int => 1);
+            new Task(static fn (): int => 1);
         }
         $loop->run();
 
@@ -349,9 +387,9 @@ final class LoopStatsTest extends TestCase
     {
         $loop = Loop::get();
         $channel = new BoundedChannel(1);
-        $consumer = new Task(static fn() => $channel->receive());
-        $timer = new Task(static fn() => $loop->sleep(60));
-        $loop->defer(static fn() => $loop->shutdown());
+        $consumer = new Task(static fn () => $channel->receive());
+        $timer = new Task(static fn () => $loop->sleep(60));
+        $loop->defer(static fn () => $loop->shutdown());
         $loop->run();
 
         $stats = $loop->getStats();
@@ -362,7 +400,15 @@ final class LoopStatsTest extends TestCase
         self::assertSame(0, $stats['io']['write_watches']);
         self::assertSame(0, $stats['callbacks_ready']);
         self::assertSame(2, $stats['tasks_cancelled_total']);
-        try { $consumer->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
-        try { $timer->await(); self::fail('Expected cancellation.'); } catch (TaskCancelled) {}
+        try {
+            $consumer->await();
+            self::fail('Expected cancellation.');
+        } catch (TaskCancelled) {
+        }
+        try {
+            $timer->await();
+            self::fail('Expected cancellation.');
+        } catch (TaskCancelled) {
+        }
     }
 }

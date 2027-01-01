@@ -52,7 +52,7 @@ final class SchedulerFairnessTest extends TestCase
             $callbacksAtIo = $processed;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         for ($i = 0; $i < $total; $i++) {
@@ -80,7 +80,9 @@ final class SchedulerFairnessTest extends TestCase
     {
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $timerRan = false;
+        $timerState = new class () {
+            public bool $ran = false;
+        };
         $callbackCount = 0;
         $callbacksAtIo = null;
         $ioTask = new Task(static function () use ($reader, &$callbacksAtIo, &$callbackCount): void {
@@ -88,25 +90,25 @@ final class SchedulerFairnessTest extends TestCase
             $callbacksAtIo = $callbackCount;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $callback = null;
-        $callback = static function () use (&$callback, &$callbackCount, &$timerRan, $loop): void {
+        $callback = static function () use (&$callback, &$callbackCount, $timerState, $loop): void {
             $callbackCount++;
-            if (!$timerRan) {
+            if (!$timerState->ran) {
                 $loop->defer($callback);
             }
         };
         $loop->defer($callback);
-        $loop->after(0.0, static function () use (&$timerRan): void {
-            $timerRan = true;
+        $loop->after(0.0, static function () use ($timerState): void {
+            $timerState->ran = true;
         });
         fwrite($writer, 'c');
 
         $loop->run();
 
-        self::assertTrue($timerRan);
+        self::assertTrue($timerState->ran);
         self::assertGreaterThan(0, $callbacksAtIo);
         self::assertLessThan(1_000, $callbacksAtIo);
         self::assertSame($callbacksAtIo + 1, $callbackCount);
@@ -126,7 +128,7 @@ final class SchedulerFairnessTest extends TestCase
             $timersAtIo = $timerCount;
             fread($reader, 1);
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $timer = null;
@@ -158,6 +160,9 @@ final class SchedulerFairnessTest extends TestCase
         $completedAtTimer = null;
         for ($i = 0; $i < $streamCount; $i++) {
             $stream = fopen('php://temp', 'r+');
+            if ($stream === false) {
+                self::fail('Unable to create a temporary stream.');
+            }
             fwrite($stream, 'zz');
             rewind($stream);
             $streams[] = $stream;
@@ -169,7 +174,7 @@ final class SchedulerFairnessTest extends TestCase
                 }
             });
         }
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $driver->enabled = true;
         $loop->after(0.0, static function () use (&$completedAtTimer, &$completed): void {
@@ -194,6 +199,9 @@ final class SchedulerFairnessTest extends TestCase
         $resumed = 0;
         for ($i = 0; $i < $streamCount; $i++) {
             $stream = fopen('php://temp', 'r+');
+            if ($stream === false) {
+                self::fail('Unable to create a temporary stream.');
+            }
             fwrite($stream, 'x');
             rewind($stream);
             $streams[] = $stream;
@@ -209,7 +217,7 @@ final class SchedulerFairnessTest extends TestCase
                 });
             }
         }
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $driver->enabled = true;
 
@@ -226,13 +234,16 @@ final class SchedulerFairnessTest extends TestCase
         }
     }
 
+    /** @return array{0: resource, 1: resource} */
     private function socketPair(): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
-        return $pair;
+        return [$pair[0], $pair[1]];
     }
 }
 
@@ -247,7 +258,9 @@ final class AlwaysReadyTestDriver implements IoDriver
         $this->readers[$streamId] = ['generation' => $generation, 'stream' => $stream];
     }
 
-    public function registerWrite(int $streamId, int $generation, $stream): void {}
+    public function registerWrite(int $streamId, int $generation, $stream): void
+    {
+    }
 
     public function removeRead(int $streamId, int $generation): void
     {
@@ -256,7 +269,9 @@ final class AlwaysReadyTestDriver implements IoDriver
         }
     }
 
-    public function removeWrite(int $streamId, int $generation): void {}
+    public function removeWrite(int $streamId, int $generation): void
+    {
+    }
 
     public function wait(?int $timeoutNs): array
     {

@@ -61,18 +61,20 @@ final class IoDriverTest extends TestCase
             }
             return 'unexpected readiness';
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         fclose($reader);
 
-        self::assertStringContainsString('closed while waiting for readability', $task->await());
+        $message = $task->await();
+        self::assertIsString($message);
+        self::assertStringContainsString('closed while waiting for readability', $message);
         self::assertSame(Task::COMPLETED, $task->getState());
         fclose($writer);
     }
 
     public function testRemovedRegistrationCannotBeResumedByAlreadyReturnedEvent(): void
     {
-        $driver = new class implements IoDriver {
+        $driver = new class () implements IoDriver {
             /** @var array<int, array{generation: int, stream: mixed}> */
             public array $reads = [];
 
@@ -81,14 +83,18 @@ final class IoDriverTest extends TestCase
                 $this->reads[$streamId] = ['generation' => $generation, 'stream' => $stream];
             }
 
-            public function registerWrite(int $streamId, int $generation, $stream): void {}
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
             public function removeRead(int $streamId, int $generation): void
             {
                 if (($this->reads[$streamId]['generation'] ?? null) === $generation) {
                     unset($this->reads[$streamId]);
                 }
             }
-            public function removeWrite(int $streamId, int $generation): void {}
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
             public function wait(?int $timeoutNs): array
             {
                 $events = [];
@@ -97,22 +103,30 @@ final class IoDriverTest extends TestCase
                 }
                 return $events;
             }
-            public function clear(): void { $this->reads = []; }
+            public function clear(): void
+            {
+                $this->reads = [];
+            }
         };
 
         $loop = Loop::get($driver);
         [$streamA, $peerA] = $this->socketPair();
         [$streamB, $peerB] = $this->socketPair();
         $continuedB = false;
-        $taskB = null;
-        $taskA = new Task(static function () use ($streamA, &$taskB): void {
+        /** @var array{task: Task|null} $taskHolder */
+        $taskHolder = ['task' => null];
+        $taskA = new Task(static function () use ($streamA, &$taskHolder): void {
             Loop::get()->waitReadable($streamA);
-            $taskB->cancel();
+            if (!$taskHolder['task'] instanceof Task) {
+                throw new LogicException('Task B was not initialized.');
+            }
+            $taskHolder['task']->cancel();
         });
         $taskB = new Task(static function () use ($streamB, &$continuedB): void {
             Loop::get()->waitReadable($streamB);
             $continuedB = true;
         });
+        $taskHolder['task'] = $taskB;
 
         $loop->run();
 
@@ -132,15 +146,17 @@ final class IoDriverTest extends TestCase
         }
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => Loop::get()->waitReadable($reader));
-        $loop->after(0.15, static fn() => $task->cancel());
+        $task = new Task(static fn () => Loop::get()->waitReadable($reader));
+        $loop->after(0.15, static fn () => $task->cancel());
         $before = getrusage();
         $started = hrtime(true);
         $loop->run();
         $elapsed = (hrtime(true) - $started) / 1_000_000_000;
         $after = getrusage();
-        $cpu = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec'])
-            + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1_000_000;
+        if ($before === false || $after === false) {
+            self::markTestSkipped('getrusage() returned no usage data.');
+        }
+        $cpu = $this->userCpuSeconds($after) - $this->userCpuSeconds($before);
 
         self::assertGreaterThanOrEqual(0.12, $elapsed);
         self::assertLessThan(0.05, $cpu);
@@ -152,19 +168,34 @@ final class IoDriverTest extends TestCase
     public function testDriverFailureIsPropagatedInsteadOfTreatedAsNoReadiness(): void
     {
         $driverError = new StreamSelectException('selector failed');
-        $driver = new class($driverError) implements IoDriver {
-            public function __construct(private StreamSelectException $error) {}
-            public function registerRead(int $streamId, int $generation, $stream): void {}
-            public function registerWrite(int $streamId, int $generation, $stream): void {}
-            public function removeRead(int $streamId, int $generation): void {}
-            public function removeWrite(int $streamId, int $generation): void {}
-            public function wait(?int $timeoutNs): array { throw $this->error; }
-            public function clear(): void {}
+        $driver = new class ($driverError) implements IoDriver {
+            public function __construct(private StreamSelectException $error)
+            {
+            }
+            public function registerRead(int $streamId, int $generation, $stream): void
+            {
+            }
+            public function registerWrite(int $streamId, int $generation, $stream): void
+            {
+            }
+            public function removeRead(int $streamId, int $generation): void
+            {
+            }
+            public function removeWrite(int $streamId, int $generation): void
+            {
+            }
+            public function wait(?int $timeoutNs): array
+            {
+                throw $this->error;
+            }
+            public function clear(): void
+            {
+            }
         };
 
         $loop = Loop::get($driver);
         [$reader, $writer] = $this->socketPair();
-        $task = new Task(static fn() => Loop::get()->waitReadable($reader));
+        $task = new Task(static fn () => Loop::get()->waitReadable($reader));
         try {
             $loop->run();
             self::fail('Expected the selector failure to propagate.');
@@ -180,12 +211,29 @@ final class IoDriverTest extends TestCase
         fclose($writer);
     }
 
+    /** @return array{0: resource, 1: resource} */
     private function socketPair(): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
-        return $pair;
+        return [$pair[0], $pair[1]];
+    }
+
+    /** @param array<int|string, mixed>|false $usage */
+    private function userCpuSeconds(array|false $usage): float
+    {
+        if ($usage === false
+            || !isset($usage['ru_utime.tv_sec'], $usage['ru_utime.tv_usec'])
+            || !is_int($usage['ru_utime.tv_sec'])
+            || !is_int($usage['ru_utime.tv_usec'])
+        ) {
+            self::fail('getrusage() returned incomplete data.');
+        }
+
+        return $usage['ru_utime.tv_sec'] + $usage['ru_utime.tv_usec'] / 1_000_000;
     }
 }

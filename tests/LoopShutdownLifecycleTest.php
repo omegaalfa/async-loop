@@ -34,12 +34,14 @@ final class LoopShutdownLifecycleTest extends TestCase
         $loop->defer(static function () use ($loop, &$rejectedDefer, &$rejectedTimer): void {
             $loop->shutdown();
             try {
-                $loop->defer(static function (): void {});
+                $loop->defer(static function (): void {
+                });
             } catch (LogicException) {
                 $rejectedDefer = true;
             }
             try {
-                $loop->after(0.0, static function (): void {});
+                $loop->after(0.0, static function (): void {
+                });
             } catch (LogicException) {
                 $rejectedTimer = true;
             }
@@ -84,7 +86,7 @@ final class LoopShutdownLifecycleTest extends TestCase
                 $finallyRan = true;
             }
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         self::assertSame(Task::SUSPENDED, $task->getState());
 
@@ -100,9 +102,9 @@ final class LoopShutdownLifecycleTest extends TestCase
     {
         $loop = Loop::get();
         [$reader, $writer] = $this->socketPair();
-        $readTask = new Task(static fn() => Loop::get()->waitReadable($reader));
-        $writeTask = new Task(static fn() => Loop::get()->waitWritable($writer));
-        $loop->defer(static fn() => $loop->stop());
+        $readTask = new Task(static fn () => Loop::get()->waitReadable($reader));
+        $writeTask = new Task(static fn () => Loop::get()->waitWritable($writer));
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
         $loop->shutdown();
 
@@ -125,7 +127,7 @@ final class LoopShutdownLifecycleTest extends TestCase
         $parent = new Task(static function () use ($child): void {
             $child->await();
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         $loop->shutdown();
@@ -181,7 +183,7 @@ final class LoopShutdownLifecycleTest extends TestCase
         $loop = Loop::get();
         $callbackRan = false;
         $timerRan = false;
-        $loop->defer(static fn() => $loop->shutdown());
+        $loop->defer(static fn () => $loop->shutdown());
         $loop->defer(static function () use (&$callbackRan): void {
             $callbackRan = true;
         });
@@ -200,7 +202,7 @@ final class LoopShutdownLifecycleTest extends TestCase
     {
         $loop = Loop::get();
         $laterTimerRan = false;
-        $loop->after(0.0, static fn() => $loop->shutdown());
+        $loop->after(0.0, static fn () => $loop->shutdown());
         $loop->after(0.0, static function () use (&$laterTimerRan): void {
             $laterTimerRan = true;
         });
@@ -221,7 +223,7 @@ final class LoopShutdownLifecycleTest extends TestCase
                 throw new \RuntimeException('cleanup failed');
             }
         });
-        $loop->defer(static fn() => $loop->stop());
+        $loop->defer(static fn () => $loop->stop());
         $loop->run();
 
         try {
@@ -235,12 +237,15 @@ final class LoopShutdownLifecycleTest extends TestCase
         self::assertSame(Loop::SHUT_DOWN, $loop->getState());
     }
 
+    /** @return array{0: resource, 1: resource} */
     private function socketPair(): array
     {
         $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        self::assertIsArray($pair);
+        if ($pair === false || !isset($pair[0], $pair[1]) || !is_resource($pair[0]) || !is_resource($pair[1])) {
+            self::fail('Unable to create a socket pair.');
+        }
         stream_set_blocking($pair[0], false);
         stream_set_blocking($pair[1], false);
-        return $pair;
+        return [$pair[0], $pair[1]];
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Omegaalfa\Loop\Loop;
 use Omegaalfa\Loop\Task;
 use PHPUnit\Framework\TestCase;
+
 use function Omegaalfa\Loop\async;
 use function Omegaalfa\Loop\awaitAll;
 use function Omegaalfa\Loop\delay;
@@ -78,14 +79,14 @@ final class AwaitAllTest extends TestCase
 
             return 20;
         });
-        $parent = async(static fn(): array => awaitAll($first, $second));
+        $parent = async(static fn (): array => awaitAll($first, $second));
 
         self::assertSame([10, 20], $parent->await());
     }
 
     public function testCompletedAggregateDoesNotRetainChildTasks(): void
     {
-        $task = async(static fn(): string => 'released');
+        $task = async(static fn (): string => 'released');
         $reference = \WeakReference::create($task);
 
         self::assertSame(['released'], awaitAll($task));
@@ -103,26 +104,28 @@ final class AwaitAllTest extends TestCase
 
         try {
             $task->await();
-            self::fail('Expected the unobserved-failure diagnostic on the first top-level drive.');
-        } catch (\LogicException $diagnostic) {
-            self::assertSame('release failure', $diagnostic->getPrevious()?->getMessage());
+            self::fail('Expected the original failure on the first top-level await.');
+        } catch (RuntimeException $firstError) {
+            self::assertSame('release failure', $firstError->getMessage());
         }
         try {
             $task->await();
             self::fail('Expected the original Task failure.');
         } catch (RuntimeException $error) {
             self::assertSame('release failure', $error->getMessage());
+            self::assertSame($firstError, $error);
         }
 
-        unset($task, $diagnostic, $error);
+        unset($task, $firstError, $error);
+        Loop::get()->run();
         self::assertSame(0, Loop::get()->getStats()['tasks']['active']);
     }
 
     public function testCancelledTaskReleasesLoopReferencesAfterItsExceptionIsReleased(): void
     {
         $loop = Loop::get();
-        $task = async(static fn() => delay(60.0));
-        $loop->defer(static fn() => $task->cancel());
+        $task = async(static fn () => delay(60.0));
+        $loop->defer(static fn () => $task->cancel());
 
         try {
             $task->await();
@@ -133,7 +136,11 @@ final class AwaitAllTest extends TestCase
 
         foreach (['tasks', 'fiberTasks', 'fiberWaits'] as $propertyName) {
             $property = new ReflectionProperty(Loop::class, $propertyName);
-            self::assertCount(0, $property->getValue($loop), $propertyName . ' retained a canceled Task.');
+            $value = $property->getValue($loop);
+            if (!$value instanceof Countable && !is_iterable($value)) {
+                self::fail($propertyName . ' is not countable.');
+            }
+            self::assertCount(0, $value, $propertyName . ' retained a canceled Task.');
         }
 
         unset($task, $error);
@@ -141,9 +148,9 @@ final class AwaitAllTest extends TestCase
 
     public function testNestedGroupsCompleteAndPreserveTheirResults(): void
     {
-        $first = async(static fn(): string => 'a');
-        $second = async(static fn(): string => 'b');
-        $third = async(static fn(): string => 'c');
+        $first = async(static fn (): string => 'a');
+        $second = async(static fn (): string => 'b');
+        $third = async(static fn (): string => 'c');
         $parent = async(static function () use ($first, $second, $third): array {
             $inner = awaitAll($first, $second);
 
@@ -161,7 +168,7 @@ final class AwaitAllTest extends TestCase
             delay(0.001);
             throw $failure;
         });
-        $succeeded = async(static fn(): string => 'ok');
+        $succeeded = async(static fn (): string => 'ok');
 
         try {
             awaitAll($failed, $succeeded);
@@ -217,8 +224,8 @@ final class AwaitAllTest extends TestCase
                 $completedChildren++;
             });
         }
-        $parent = async(static fn(): array => awaitAll(...$children));
-        $loop->defer(static fn() => $parent->cancel());
+        $parent = async(static fn (): array => awaitAll(...$children));
+        $loop->defer(static fn () => $parent->cancel());
 
         try {
             $parent->await();
@@ -258,9 +265,9 @@ final class AwaitAllTest extends TestCase
                 $weakChildren[] = \WeakReference::create($child);
             }
 
-            $parents[] = async(static fn(): array => awaitAll($child));
+            $parents[] = async(static fn (): array => awaitAll($child));
             $parent = $parents[array_key_last($parents)];
-            $loop->defer(static fn() => $parent->cancel());
+            $loop->defer(static fn () => $parent->cancel());
         }
 
         try {
@@ -286,11 +293,11 @@ final class AwaitAllTest extends TestCase
     public function testShutdownCancelsGroupAndChildrenWithoutLeavingWaiters(): void
     {
         $loop = Loop::get();
-        $child = async(static function (): never {
+        $child = async(static function (): void {
             delay(60.0);
         });
-        $parent = async(static fn(): array => awaitAll($child));
-        $loop->defer(static fn() => $loop->shutdown());
+        $parent = async(static fn (): array => awaitAll($child));
+        $loop->defer(static fn () => $loop->shutdown());
 
         try {
             $parent->await();

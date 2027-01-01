@@ -7,17 +7,16 @@ namespace Omegaalfa\Loop;
 use Closure;
 use Fiber;
 use LogicException;
-use SplQueue;
 use SplObjectStorage;
-use WeakMap;
+use SplQueue;
 use Throwable;
+use WeakMap;
 
 final class Loop
 {
     private const CALLBACKS_PER_TICK = 256;
     private const TIMERS_PER_TICK = 256;
     private const IO_EVENTS_PER_TICK = 256;
-
     public const ACTIVE = 'active';
     public const SHUTTING_DOWN = 'shutting_down';
     public const SHUT_DOWN = 'shut_down';
@@ -25,6 +24,8 @@ final class Loop
     private static ?self $instance = null;
     /** @var SplQueue<Closure> */
     private SplQueue $ready;
+    /** @var WeakMap<Closure, true> User callbacks may be discarded at shutdown. */
+    private WeakMap $userCallbacks;
     private Timer $timers;
     private int $timerSeq = 0;
     /** @var array<int, WaitHandle> */
@@ -41,8 +42,8 @@ final class Loop
     private string $state = self::ACTIVE;
     /** @var SplObjectStorage<Task, null> */
     private SplObjectStorage $tasks;
-    /** @var array{queued: int, running: int, suspended: int}|array{} */
-    private array $taskStateCounts = [];
+    /** @var array{queued: int, running: int, suspended: int} */
+    private array $taskStateCounts;
     private int $completedTasks = 0;
     private int $cancelledTasks = 0;
     private int $failedTasks = 0;
@@ -64,40 +65,51 @@ final class Loop
     {
         $this->ioDriver = $driver;
         $this->ready = new SplQueue();
+        $this->userCallbacks = new WeakMap();
         $this->timers = new Timer();
         $this->tasks = new SplObjectStorage();
+        $this->taskStateCounts = self::emptyTaskStateCounts();
         $this->fiberTasks = new WeakMap();
         $this->fiberWaits = new WeakMap();
-    }
-
-    public static function get(?IoDriver $driver = null): self
-    {
-        if (self::$instance !== null) {
-            $driver === null || throw new LogicException('The event loop driver is already configured.');
-            return self::$instance;
-        }
-        return self::$instance = new self($driver ?? (PollDriver::isAvailable() ? new PollDriver() : new StreamSelectDriver()));
     }
 
     public function defer(Closure $callback): void
     {
         $this->assertActive('defer callbacks');
+        $this->userCallbacks[$callback] = true;
         $this->enqueueInternal($callback);
     }
 
+    private function assertActive(string $operation): void
+    {
+        if ($this->state !== self::ACTIVE) {
+            throw new LogicException("Cannot {$operation}: the event loop is {$this->state}.");
+        }
+    }
+
+    private function enqueueInternal(Closure $callback): void
+    {
+        $this->ready->enqueue($callback);
+    }
+
     /**
-     * @internal Register a task-owned Fiber for lifecycle diagnostics.
      * @param Fiber<null, mixed, void, mixed> $fiber
+     * @internal Register a task-owned Fiber for lifecycle diagnostics.
      */
     public function registerTask(Task $task, Fiber $fiber): void
     {
         $this->assertActive('create tasks');
         $this->tasks->offsetSet($task, null);
         if (Task::isStatsTrackingEnabled()) {
-            $this->initializeTaskStateCounts();
             $this->taskStateCounts[Task::QUEUED]++;
         }
         $this->fiberTasks[$fiber] = $task;
+    }
+
+    /** @return array{queued: int, running: int, suspended: int} */
+    private static function emptyTaskStateCounts(): array
+    {
+        return ['queued' => 0, 'running' => 0, 'suspended' => 0];
     }
 
     /** @internal Keep task-state metrics incremental and independent of task retention. */
@@ -131,12 +143,12 @@ final class Loop
     /** @internal */
     public function startTask(Task $task): void
     {
-        $this->enqueueInternal(static fn() => $task->start());
+        $this->enqueueInternal(static fn () => $task->start());
     }
 
     /**
-     * @internal Resume only a suspended task Fiber.
      * @param Fiber<null, mixed, void, mixed> $fiber
+     * @internal Resume only a suspended task Fiber.
      */
     public function resumeFiber(Fiber $fiber): void
     {
@@ -170,7 +182,39 @@ final class Loop
         if ($handle !== null && $handle->active) {
             $this->removeWaitHandle($handle);
         }
-        $this->enqueueInternal(static fn() => $task->deliverCancellation());
+        $this->enqueueInternal(static fn () => $task->deliverCancellation());
+    }
+
+    private function removeWaitHandle(WaitHandle $handle): void
+    {
+        $handle->active = false;
+        unset($this->fiberWaits[$handle->fiber]);
+        if ($handle->timeoutEntry !== null) {
+            $this->timers->remove($handle->timeoutEntry);
+            $handle->timeoutEntry = null;
+        }
+        if ($handle->kind === 'read' && $handle->streamId !== null) {
+            $this->ioDriver->removeRead($handle->streamId, $handle->generation);
+            if (($this->readers[$handle->streamId] ?? null) === $handle) {
+                unset($this->readers[$handle->streamId]);
+            }
+        } elseif ($handle->kind === 'write' && $handle->streamId !== null) {
+            $this->ioDriver->removeWrite($handle->streamId, $handle->generation);
+            if (($this->writers[$handle->streamId] ?? null) === $handle) {
+                unset($this->writers[$handle->streamId]);
+            }
+        } elseif ($handle->kind === 'timer' && $handle->timerEntry !== null) {
+            $this->timers->remove($handle->timerEntry);
+            $handle->timerEntry = null;
+        } elseif ($handle->kind === 'await' && $handle->awaitedTask !== null) {
+            $handle->awaitedTask->removeWaiter($handle);
+        } elseif ($handle->kind === 'semaphore' && $handle->semaphore !== null) {
+            $handle->semaphore->removeWaiter($handle);
+        } elseif ($handle->channelWaiter !== null) {
+            $waiter = $handle->channelWaiter;
+            $waiter->channel->removeWaiter($waiter);
+            $handle->channelWaiter = null;
+        }
     }
 
     /** @internal A task awaiting another task is suspended at this checkpoint. */
@@ -184,6 +228,18 @@ final class Loop
         $this->fiberWaits[$fiber] = $handle;
         $target->addWaiter($handle);
         Fiber::suspend();
+    }
+
+    /** @return Fiber<null, mixed, void, mixed> */
+    private function currentFiber(): Fiber
+    {
+        return Fiber::getCurrent() ?? throw new LogicException('This call must run inside a task.');
+    }
+
+    /** @internal Queue a wait resumption to avoid nested Fiber execution. */
+    public function scheduleWake(WaitHandle $handle): void
+    {
+        $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
     }
 
     /** @internal Resume a task only if this exact wait is still active. */
@@ -202,10 +258,13 @@ final class Loop
         $handle->task->resume();
     }
 
-    /** @internal Queue a wait resumption to avoid nested Fiber execution. */
-    public function scheduleWake(WaitHandle $handle): void
+    public static function get(?IoDriver $driver = null): self
     {
-        $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+        if (self::$instance !== null) {
+            $driver === null || throw new LogicException('The event loop driver is already configured.');
+            return self::$instance;
+        }
+        return self::$instance = new self($driver ?? (PollDriver::isAvailable() ? new PollDriver() : new StreamSelectDriver()));
     }
 
     /** @internal Deliver an error to a suspended wait through the ready queue. */
@@ -281,46 +340,14 @@ final class Loop
     public function completeWaiters(Task $task): void
     {
         foreach ($task->takeWaiters() as $handle) {
-            $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
-        }
-    }
-
-    private function removeWaitHandle(WaitHandle $handle): void
-    {
-        $handle->active = false;
-        unset($this->fiberWaits[$handle->fiber]);
-        if ($handle->timeoutEntry !== null) {
-            $this->timers->remove($handle->timeoutEntry);
-            $handle->timeoutEntry = null;
-        }
-        if ($handle->kind === 'read' && $handle->streamId !== null) {
-            $this->ioDriver->removeRead($handle->streamId, $handle->generation);
-            if (($this->readers[$handle->streamId] ?? null) === $handle) {
-                unset($this->readers[$handle->streamId]);
-            }
-        } elseif ($handle->kind === 'write' && $handle->streamId !== null) {
-            $this->ioDriver->removeWrite($handle->streamId, $handle->generation);
-            if (($this->writers[$handle->streamId] ?? null) === $handle) {
-                unset($this->writers[$handle->streamId]);
-            }
-        } elseif ($handle->kind === 'timer' && $handle->timerEntry !== null) {
-            $this->timers->remove($handle->timerEntry);
-            $handle->timerEntry = null;
-        } elseif ($handle->kind === 'await' && $handle->awaitedTask !== null) {
-            $handle->awaitedTask->removeWaiter($handle);
-        } elseif ($handle->kind === 'semaphore' && $handle->semaphore !== null) {
-            $handle->semaphore->removeWaiter($handle);
-        } elseif ($handle->channelWaiter !== null) {
-            $waiter = $handle->channelWaiter;
-            $waiter->channel->removeWaiter($waiter);
-            $handle->channelWaiter = null;
+            $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
         }
     }
 
     public function after(float $seconds, Closure $callback): void
     {
         $this->assertActive('schedule timers');
-        $this->insertTimer($seconds, $callback);
+        $this->insertTimer($this->normalizeTimeout($seconds) ?? 0.0, $callback);
     }
 
     private function insertTimer(float $seconds, Closure $callback): TimerNode
@@ -329,52 +356,7 @@ final class Loop
         return $this->timers->schedule($at, $this->timerSeq++, $callback);
     }
 
-    /** Suspend the current fiber and put it at the back of the ready queue. */
-    public function pause(): void
-    {
-        $this->suspendCurrent('pause');
-    }
-
-    public function sleep(float $seconds): void
-    {
-        $this->suspendCurrent('timer', null, $this->normalizeIoTimeout($seconds));
-    }
-
-    /**
-     * Suspend the current task until the stream is readable.
-     *
-     * @param resource $stream
-     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
-     * @throws IoTimeoutException When the optional deadline expires first.
-     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
-     */
-    public function waitReadable($stream, float|int|null $timeout = null): void
-    {
-        $this->assertCanWaitForIo();
-        $timeout = $this->normalizeIoTimeout($timeout);
-        $id = (int)$stream;
-        isset($this->readers[$id]) && throw new LogicException('Another task already waits on this stream.');
-        $this->suspendCurrent('read', $stream, $timeout);
-    }
-
-    /**
-     * Suspend the current task until the stream is writable.
-     *
-     * @param resource $stream
-     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
-     * @throws IoTimeoutException When the optional deadline expires first.
-     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
-     */
-    public function waitWritable($stream, float|int|null $timeout = null): void
-    {
-        $this->assertCanWaitForIo();
-        $timeout = $this->normalizeIoTimeout($timeout);
-        $id = (int)$stream;
-        isset($this->writers[$id]) && throw new LogicException('Another task already waits on this stream.');
-        $this->suspendCurrent('write', $stream, $timeout);
-    }
-
-    private function normalizeIoTimeout(float|int|null $timeout): ?float
+    private function normalizeTimeout(float|int|null $timeout): ?float
     {
         if ($timeout === null) {
             return null;
@@ -382,16 +364,22 @@ final class Loop
 
         $seconds = (float)$timeout;
         if (!is_finite($seconds)) {
-            throw new \InvalidArgumentException('I/O timeout must be a finite number.');
+            throw new \InvalidArgumentException('Timeout must be a finite number.');
         }
         if ($seconds < 0.0) {
-            throw new \InvalidArgumentException('I/O timeout must be greater than or equal to zero.');
+            throw new \InvalidArgumentException('Timeout must be greater than or equal to zero.');
         }
         if ($seconds >= (PHP_INT_MAX - hrtime(true)) / 1_000_000_000) {
-            throw new \InvalidArgumentException('I/O timeout exceeds the supported monotonic timer range.');
+            throw new \InvalidArgumentException('Timeout exceeds the supported monotonic timer range.');
         }
 
         return $seconds;
+    }
+
+    /** Suspend the current fiber and put it at the back of the ready queue. */
+    public function pause(): void
+    {
+        $this->suspendCurrent('pause');
     }
 
     private function suspendCurrent(string $kind, mixed $stream = null, float|int|null $seconds = null): void
@@ -399,27 +387,42 @@ final class Loop
         $fiber = $this->currentFiber();
         $task = $this->fiberTasks[$fiber] ?? throw new LogicException('Current Fiber is not owned by a task.');
         $task->throwIfCancellationRequested();
-        $streamId = $stream === null ? null : (int)$stream;
+        if (($kind === 'read' || $kind === 'write') && !is_resource($stream)) {
+            throw new \InvalidArgumentException('I/O waits require an open stream resource.');
+        }
+        $streamId = null;
+        if ($stream !== null) {
+            if (!is_resource($stream)) {
+                throw new \InvalidArgumentException('I/O waits require an open stream resource.');
+            }
+            $streamId = get_resource_id($stream);
+        }
         $handle = new WaitHandle($task, $fiber, $kind, $streamId, ++$this->watchGeneration);
         $this->fiberWaits[$fiber] = $handle;
 
         try {
             if ($kind === 'timer') {
-                $handle->timerEntry = $this->insertTimer($seconds ?? 0.0, static fn() => Loop::get()->wake($handle));
+                $handle->timerEntry = $this->insertTimer($seconds ?? 0.0, static fn () => Loop::get()->wake($handle));
             } elseif ($kind === 'read') {
+                if ($streamId === null || !is_resource($stream)) {
+                    throw new \InvalidArgumentException('I/O waits require an open stream resource.');
+                }
                 $this->ioDriver->registerRead($streamId, $handle->generation, $stream);
                 $this->readers[$streamId] = $handle;
                 if ($seconds !== null) {
-                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn () => Loop::get()->timeoutIoWait($handle));
                 }
             } elseif ($kind === 'write') {
+                if ($streamId === null || !is_resource($stream)) {
+                    throw new \InvalidArgumentException('I/O waits require an open stream resource.');
+                }
                 $this->ioDriver->registerWrite($streamId, $handle->generation, $stream);
                 $this->writers[$streamId] = $handle;
                 if ($seconds !== null) {
-                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn() => Loop::get()->timeoutIoWait($handle));
+                    $handle->timeoutEntry = $this->insertTimer($seconds, static fn () => Loop::get()->timeoutIoWait($handle));
                 }
             } elseif ($kind === 'pause') {
-                $this->enqueueInternal(static fn() => Loop::get()->wake($handle));
+                $this->enqueueInternal(static fn () => Loop::get()->wake($handle));
             }
         } catch (Throwable $error) {
             $this->removeWaitHandle($handle);
@@ -441,6 +444,59 @@ final class Loop
         $handle->task->throwFromWait(new IoTimeoutException(
             "Timed out waiting for stream {$handle->streamId} to become {$operation}."
         ));
+    }
+
+    public function sleep(float $seconds): void
+    {
+        $this->suspendCurrent('timer', null, $this->normalizeTimeout($seconds));
+    }
+
+    /**
+     * Suspend the current task until the stream is readable.
+     *
+     * @param resource $stream
+     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
+     * @throws IoTimeoutException When the optional deadline expires first.
+     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
+     */
+    public function waitReadable($stream, float|int|null $timeout = null): void
+    {
+        $this->assertCanWaitForIo();
+        $timeout = $this->normalizeTimeout($timeout);
+        $id = (int)$stream;
+        isset($this->readers[$id]) && throw new LogicException('Another task already waits on this stream.');
+        $this->suspendCurrent('read', $stream, $timeout);
+    }
+
+    private function assertCanWaitForIo(): void
+    {
+        $fiber = $this->currentFiber();
+        $task = $this->fiberTasks[$fiber] ?? null;
+        $task?->throwIfCancellationRequested();
+        if ($this->state === self::ACTIVE) {
+            return;
+        }
+        if ($this->state === self::SHUTTING_DOWN && $task?->isCancellationCleanup()) {
+            return;
+        }
+        $this->assertActive('register I/O waits');
+    }
+
+    /**
+     * Suspend the current task until the stream is writable.
+     *
+     * @param resource $stream
+     * @param float|int|null $timeout Seconds; null means no deadline, zero expires immediately.
+     * @throws IoTimeoutException When the optional deadline expires first.
+     * @throws \InvalidArgumentException For negative, non-finite, or unrepresentable timeouts.
+     */
+    public function waitWritable($stream, float|int|null $timeout = null): void
+    {
+        $this->assertCanWaitForIo();
+        $timeout = $this->normalizeTimeout($timeout);
+        $id = (int)$stream;
+        isset($this->writers[$id]) && throw new LogicException('Another task already waits on this stream.');
+        $this->suspendCurrent('write', $stream, $timeout);
     }
 
     /** Request that the active run() call return after the current callback. */
@@ -465,104 +521,11 @@ final class Loop
         }
     }
 
-    public function getState(): string
-    {
-        return $this->state;
-    }
-
-    /** Enable optional monotonic timing for driver waits. */
-    public function enableDetailedTelemetry(bool $enabled = true): self
-    {
-        $this->detailedTelemetry = $enabled;
-
-        return $this;
-    }
-
-    /** @internal Count one real Fiber start/resume transition. */
-    public function recordContextSwitch(): void
-    {
-        $this->contextSwitches++;
-    }
-
-    /**
-     * Return an O(1) snapshot of Loop counters and current queue/watch sizes.
-     * The returned arrays contain scalar values only and do not expose internals.
-     *
-     * @return array{
-     *   state: string,
-     *   tasks: array{active: int, by_state: array{queued: int, running: int, suspended: int}},
-     *   callbacks_ready: int,
-     *   timers: array{active: int, invalidated: int},
-     *   io: array{read_watches: int, write_watches: int, pending_events: int},
-     *   cycles: int,
-     *   tasks_completed_total: int,
-     *   tasks_cancelled_total: int,
-     *   tasks_failed_total: int,
-     *   ticks: int,
-     *   io_waits: int,
-     *   io_events: int,
-     *   context_switches: int
-     * }
-     */
-    public function getStats(): array
-    {
-        if (!Task::isStatsTrackingEnabled()) {
-            $this->initializeTaskStateCounts();
-            foreach ($this->tasks as $task) {
-                $this->taskStateCounts[$task->getState()]++;
-            }
-            Task::enableStatsTracking();
-        } elseif ($this->taskStateCounts === []) {
-            $this->initializeTaskStateCounts();
-        }
-
-        $stats = [
-            'state' => $this->state,
-            'tasks' => [
-                'active' => $this->tasks->count(),
-                'by_state' => $this->taskStateCounts,
-            ],
-            'callbacks_ready' => $this->ready->count(),
-            'timers' => [
-                'active' => $this->timers->count(),
-                'invalidated' => $this->timers->getTombstoneCount(),
-            ],
-            'io' => [
-                'read_watches' => count($this->readers),
-                'write_watches' => count($this->writers),
-                'pending_events' => max(0, count($this->pendingIoEvents) - $this->pendingIoOffset),
-            ],
-            'cycles' => $this->cycles,
-            'tasks_completed_total' => $this->completedTasks,
-            'tasks_cancelled_total' => $this->cancelledTasks,
-            'tasks_failed_total' => $this->failedTasks,
-            'ticks' => $this->ticks,
-            'io_waits' => $this->ioWaits,
-            'io_events' => $this->ioEvents,
-            'context_switches' => $this->contextSwitches,
-        ];
-
-        if ($this->detailedTelemetry) {
-            $stats['poll_time_ns'] = $this->pollTimeNs;
-        }
-
-        return $stats;
-    }
-
-    /** @internal Initialize optional state counters only when metrics are enabled. */
-    private function initializeTaskStateCounts(): void
-    {
-        if ($this->taskStateCounts === []) {
-            $this->taskStateCounts = ['queued' => 0, 'running' => 0, 'suspended' => 0];
-        }
-    }
-
     private function beginShutdown(): void
     {
         $this->state = self::SHUTTING_DOWN;
         $this->stopRequested = false;
-        $this->clearQueue();
-        $this->timers->clear();
+        $this->discardUserWork();
 
         $tasks = [];
         foreach ($this->tasks as $task) {
@@ -572,28 +535,39 @@ final class Loop
             $task->cancel();
         }
 
-        // Drop the driver's references without closing user-owned resources.
-        $this->ioDriver->clear();
-        $this->readers = [];
-        $this->writers = [];
-        $this->clearPendingIoEvents();
+        // cancelTask removes ordinary waits. Already-running cancellation
+        // cleanup keeps its I/O registrations and pending readiness events.
     }
 
-    private function finishShutdownIfIdle(): bool
+    private function discardUserWork(): void
     {
-        if ($this->state !== self::SHUTTING_DOWN || $this->tasks->count() !== 0) {
-            return false;
+        /** @var SplQueue<Closure> $ready */
+        $ready = new SplQueue();
+        while (!$this->ready->isEmpty()) {
+            $callback = $this->ready->dequeue();
+            if (!isset($this->userCallbacks[$callback])) {
+                $ready->enqueue($callback);
+            }
         }
+        $this->ready = $ready;
 
-        $this->clearQueue();
+        $cleanupTimers = [];
+        foreach ($this->fiberWaits as $handle) {
+            if (!$handle->active || !$handle->task->isCancellationCleanup()) {
+                continue;
+            }
+            foreach ([$handle->timerEntry, $handle->timeoutEntry] as $timer) {
+                if ($timer !== null && $timer->active && $timer->callback !== null) {
+                    $cleanupTimers[] = [$timer, $timer->callback];
+                }
+            }
+        }
         $this->timers->clear();
-        $this->readers = [];
-        $this->writers = [];
-        $this->ioDriver->clear();
-        $this->clearPendingIoEvents();
-        $this->fiberWaits = new WeakMap();
-        $this->state = self::SHUT_DOWN;
-        return true;
+        foreach ($cleanupTimers as [$timer, $callback]) {
+            $timer->active = true;
+            $timer->callback = $callback;
+            $this->timers->insert($timer);
+        }
     }
 
     private function clearQueue(): void
@@ -607,32 +581,6 @@ final class Loop
     {
         $this->pendingIoEvents = [];
         $this->pendingIoOffset = 0;
-    }
-
-    private function enqueueInternal(Closure $callback): void
-    {
-        $this->ready->enqueue($callback);
-    }
-
-    private function assertActive(string $operation): void
-    {
-        if ($this->state !== self::ACTIVE) {
-            throw new LogicException("Cannot {$operation}: the event loop is {$this->state}.");
-        }
-    }
-
-    private function assertCanWaitForIo(): void
-    {
-        $fiber = $this->currentFiber();
-        $task = $this->fiberTasks[$fiber] ?? null;
-        $task?->throwIfCancellationRequested();
-        if ($this->state === self::ACTIVE) {
-            return;
-        }
-        if ($this->state === self::SHUTTING_DOWN && $task?->isCancellationCleanup()) {
-            return;
-        }
-        $this->assertActive('register I/O waits');
     }
 
     /**
@@ -653,7 +601,7 @@ final class Loop
         try {
             while (true) {
                 if ($this->finishShutdownIfIdle()) {
-                    $this->throwIfUnobservedErrors();
+                    $this->throwIfUnobservedErrors($stop);
                     return;
                 }
                 if ($this->stopRequested) {
@@ -666,10 +614,10 @@ final class Loop
                 $tickStop = $this->state === self::SHUTTING_DOWN ? null : $stop;
                 if (!$this->tick($tickStop)) {
                     if ($this->finishShutdownIfIdle()) {
-                        $this->throwIfUnobservedErrors();
+                        $this->throwIfUnobservedErrors($stop);
                         return;
                     }
-                    $this->throwIfUnobservedErrors();
+                    $this->throwIfUnobservedErrors($tickStop);
                     $this->throwIfSuspendedTasksAreStranded();
                     return;
                 }
@@ -679,26 +627,35 @@ final class Loop
         }
     }
 
-    private function throwIfUnobservedErrors(): void
+    private function finishShutdownIfIdle(): bool
     {
+        if ($this->state !== self::SHUTTING_DOWN || $this->tasks->count() !== 0) {
+            return false;
+        }
+
+        $this->clearQueue();
+        $this->timers->clear();
+        $this->readers = [];
+        $this->writers = [];
+        $this->ioDriver->clear();
+        $this->clearPendingIoEvents();
+        $this->fiberWaits = new WeakMap();
+        $this->state = self::SHUT_DOWN;
+        return true;
+    }
+
+    private function throwIfUnobservedErrors(?Closure $stop = null): void
+    {
+        // An idle/terminal tick may finish the awaited task after the last
+        // predicate check. Let that wait observe its result before diagnostics.
+        if ($stop !== null) {
+            $stop();
+        }
         if ($this->unobservedErrors === []) {
             return;
         }
         [, $error] = reset($this->unobservedErrors);
         throw new LogicException('An asynchronous task failed and its error was not observed.', 0, $error);
-    }
-
-    private function throwIfSuspendedTasksAreStranded(): void
-    {
-        $stranded = [];
-        foreach ($this->tasks as $task) {
-            if ($task->getState() === Task::SUSPENDED) {
-                $stranded[] = '#' . $task->getId();
-            }
-        }
-        if ($stranded !== []) {
-            throw new LogicException('Deadlock: suspended task(s) have no stream or timer wake-up source: ' . implode(', ', $stranded));
-        }
     }
 
     /**
@@ -749,7 +706,7 @@ final class Loop
         if (!$this->ready->isEmpty() || ($nextTimer !== null && $nextTimer->at <= $now)) {
             $waitNs = 0;
         } elseif ($nextTimer !== null) {
-            $waitNs = max(0, $nextTimer->at - hrtime(true));
+            $waitNs = self::nonNegativeTimeout($nextTimer->at, hrtime(true));
         }
         if ($waitNs === null && !$this->readers && !$this->writers) {
             return false;
@@ -771,6 +728,11 @@ final class Loop
         $this->pendingIoOffset = 0;
         $this->dispatchPendingIoEvents();
         return true;
+    }
+
+    private static function nonNegativeTimeout(int $deadline, int $now): int
+    {
+        return $deadline > $now ? $deadline - $now : 0;
     }
 
     private function dispatchPendingIoEvents(): void
@@ -802,9 +764,100 @@ final class Loop
         }
     }
 
-    /** @return Fiber<null, mixed, void, mixed> */
-    private function currentFiber(): Fiber
+    private function throwIfSuspendedTasksAreStranded(): void
     {
-        return Fiber::getCurrent() ?? throw new LogicException('This call must run inside a task.');
+        $stranded = [];
+        foreach ($this->tasks as $task) {
+            if ($task->getState() === Task::SUSPENDED) {
+                $stranded[] = '#' . $task->getId();
+            }
+        }
+        if ($stranded !== []) {
+            throw new LogicException('Deadlock: suspended task(s) have no stream or timer wake-up source: ' . implode(', ', $stranded));
+        }
+    }
+
+    public function getState(): string
+    {
+        return $this->state;
+    }
+
+    /** Enable optional monotonic timing for driver waits. */
+    public function enableDetailedTelemetry(bool $enabled = true): self
+    {
+        $this->detailedTelemetry = $enabled;
+
+        return $this;
+    }
+
+    /** @internal Count one real Fiber start/resume transition. */
+    public function recordContextSwitch(): void
+    {
+        $this->contextSwitches++;
+    }
+
+    /**
+     * Return an O(1) snapshot of Loop counters and current queue/watch sizes.
+     * The returned arrays contain scalar values only and do not expose internals.
+     *
+     * @return array{
+     *   state: string,
+     *   tasks: array{active: int, by_state: array{queued: int, running: int, suspended: int}},
+     *   callbacks_ready: int,
+     *   timers: array{active: int, invalidated: int},
+     *   io: array{read_watches: int, write_watches: int, pending_events: int},
+     *   cycles: int,
+     *   tasks_completed_total: int,
+     *   tasks_cancelled_total: int,
+     *   tasks_failed_total: int,
+     *   ticks: int,
+     *   io_waits: int,
+     *   io_events: int,
+     *   context_switches: int
+     * }
+     */
+    public function getStats(): array
+    {
+        if (!Task::isStatsTrackingEnabled()) {
+            foreach ($this->tasks as $task) {
+                $state = $task->getState();
+                if ($state === Task::QUEUED || $state === Task::RUNNING || $state === Task::SUSPENDED) {
+                    $this->taskStateCounts[$state]++;
+                }
+            }
+            Task::enableStatsTracking();
+        }
+
+        $stats = [
+            'state' => $this->state,
+            'tasks' => [
+                'active' => $this->tasks->count(),
+                'by_state' => $this->taskStateCounts,
+            ],
+            'callbacks_ready' => $this->ready->count(),
+            'timers' => [
+                'active' => $this->timers->count(),
+                'invalidated' => $this->timers->getTombstoneCount(),
+            ],
+            'io' => [
+                'read_watches' => count($this->readers),
+                'write_watches' => count($this->writers),
+                'pending_events' => max(0, count($this->pendingIoEvents) - $this->pendingIoOffset),
+            ],
+            'cycles' => $this->cycles,
+            'tasks_completed_total' => $this->completedTasks,
+            'tasks_cancelled_total' => $this->cancelledTasks,
+            'tasks_failed_total' => $this->failedTasks,
+            'ticks' => $this->ticks,
+            'io_waits' => $this->ioWaits,
+            'io_events' => $this->ioEvents,
+            'context_switches' => $this->contextSwitches,
+        ];
+
+        if ($this->detailedTelemetry) {
+            $stats['poll_time_ns'] = $this->pollTimeNs;
+        }
+
+        return $stats;
     }
 }

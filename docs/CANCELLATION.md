@@ -1,5 +1,7 @@
 # Cooperative task cancellation
 
+[English](CANCELLATION.md) | [Português Brasil](pt-BR/CANCELLATION.md)
+
 `Task::cancel(): bool` requests cancellation. It returns `true` when the request is accepted and `false` when the task is already terminal or already has a request pending. A task ends in the `cancelled` state when the cancellation exception escapes its callable; a callable may catch `TaskCancelled` and finish normally.
 
 Queued tasks are marked cancelled without starting their Fiber. For a suspended task, the loop removes its timer, I/O watch, or awaited-task waiter, then injects `TaskCancelled` at that suspension point with `Fiber::throw()`. This lets `finally` blocks run. Stale timer, pause, I/O, and await callbacks are invalidated and cannot resume that Fiber again. Canceling a task waiting on another task removes only that wait relationship; it does not cancel the awaited task.

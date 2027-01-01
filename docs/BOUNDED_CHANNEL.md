@@ -1,5 +1,7 @@
 # BoundedChannel
 
+[English](BOUNDED_CHANNEL.md) | [Português Brasil](pt-BR/BOUNDED_CHANNEL.md)
+
 `BoundedChannel` transfers values between Tasks through a FIFO buffer with a
 fixed positive capacity. When the buffer is full, `send()` suspends its Task;
 when it is empty, `receive()` suspends its Task. Neither operation polls or
@@ -172,10 +174,8 @@ never exceeds its configured capacity.
 
 ## Benchmark
 
-The reproducible comparison in
-[`../benchmarks/results/channel-comparison.md`](../benchmarks/results/channel-comparison.md)
-uses 10,000 items, capacity 100, four producer Tasks, and 100 fixed consumer
-Tasks. It contrasts the eager Task-per-item Semaphore model with the fixed
-producer/consumer BoundedChannel model. See
-[`../benchmarks/README.md`](../benchmarks/README.md) for the command and full
-methodology.
+An extended comparison can use 10,000 items, capacity 100, four producer Tasks,
+and 100 fixed consumer Tasks to contrast the eager Task-per-item Semaphore
+model with the fixed producer/consumer BoundedChannel model. The generated
+benchmark report is local measurement data and is not included in the package;
+the tracked benchmark documentation covers the public polling benchmark.

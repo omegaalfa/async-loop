@@ -1,5 +1,7 @@
 # Loop and primitive statistics
 
+[English](OBSERVABILITY.md) | [Português Brasil](pt-BR/OBSERVABILITY.md)
+
 The diagnostic methods return snapshots made only of scalar values and nested
 arrays. They do not return Tasks, Fibers, closures, streams, heap nodes, or
 mutable queue storage. After the first `Loop::getStats()` call initializes the
@@ -67,7 +69,8 @@ waits. It is disabled by default to avoid extra `hrtime(true)` calls.
 
 ## Benchmarking overhead
 
-Use the existing isolated benchmark harness with ten rounds and Xdebug disabled:
+The benchmark harness is versioned under `benchmarks/`. Use ten rounds with
+Xdebug disabled when measuring observability overhead:
 
 ```sh
 php benchmarks/run.php \
@@ -82,8 +85,8 @@ php benchmarks/run.php \
 validates message count and checksum; it does not create one Task per message.
 For the pre-instrumentation comparison, run the same `channel_100000` scenario
 with `OMEGAALFA_BENCH_SOURCE_DIR` pointing at an extracted baseline `src`
-directory. The five standard cases also have the original pre-change snapshot
-in `benchmarks/results/observability-before.*`.
+directory. Historical benchmark artifacts are local measurement data and are
+not required by the package.
 
 These measurements are host- and PHP-build-specific. Small differences should
 be judged against the ten-round spread; the stats-callback case intentionally

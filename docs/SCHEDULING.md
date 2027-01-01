@@ -1,5 +1,7 @@
 # Scheduler fairness
 
+[English](SCHEDULING.md) | [Português Brasil](pt-BR/SCHEDULING.md)
+
 Each Loop tick processes at most 256 ready callbacks, 256 due timers, and 256 pending I/O events. These are service quanta, not queue capacities: work stays FIFO in the callback queue, timer-ordered in the heap, or in the driver's event order until a later tick. No item is rejected because of a budget. Keeping separate budgets lets continuously replenished callbacks or zero-delay timers make progress without holding I/O behind a full batch.
 
 An I/O driver may return a large readiness batch. The Loop retains that batch and checks each event's active `WaitHandle` generation when dispatching it. Cancellation and shutdown invalidate handles, so stale events are discarded. `stop()` leaves pending events for a later `run()`; shutdown clears them.
@@ -10,7 +12,10 @@ These budgets are not backpressure. `defer()`, task creation, timers, and driver
 
 ## Reproduction
 
-Run `php benchmarks/scheduler_fairness.php [rounds] [callbacks-per-round] [streams-per-round]`. The benchmark first registers the readers, queues a callback backlog, makes every stream ready, and measures timer and I/O callback latency from the start of the loaded run. It reports p50/p95/p99 plus total drain time. To compare without yielding within this workload, temporarily raise all three Loop budget constants above the callback count, run the same command, then restore them.
+The fairness benchmark is versioned as `benchmarks/scheduler_fairness.php`. Run
+it as `php benchmarks/scheduler_fairness.php [rounds] [callbacks-per-round] [streams-per-round]`.
+The script registers readers, queues a callback backlog, makes every stream
+ready, and measures timer and I/O callback latency from the loaded run.
 
 Recorded on PHP 8.5.4 CLI in the current WSL environment, with 10,000 callbacks, one stream, and 50 rounds. The comparison uses the same code and environment: the first run sets each budget to 100,000 (effectively unbudgeted for this workload), the second uses 256:
 

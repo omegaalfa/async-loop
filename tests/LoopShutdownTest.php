@@ -55,15 +55,32 @@ final class LoopShutdownTest extends TestCase
 
         $loop = Loop::get();
         $before = getrusage();
-        $loop->after(0.2, static function (): void {});
+        $loop->after(0.2, static function (): void {
+        });
         $started = hrtime(true);
         $loop->run();
         $elapsed = (hrtime(true) - $started) / 1_000_000_000;
         $after = getrusage();
-        $cpu = ($after['ru_utime.tv_sec'] - $before['ru_utime.tv_sec'])
-            + ($after['ru_utime.tv_usec'] - $before['ru_utime.tv_usec']) / 1_000_000;
+        if ($before === false || $after === false) {
+            self::markTestSkipped('getrusage() returned no usage data.');
+        }
+        $cpu = $this->userCpuSeconds($after) - $this->userCpuSeconds($before);
 
         self::assertGreaterThanOrEqual(0.18, $elapsed);
         self::assertLessThan(0.05, $cpu, 'Idle timer wait consumed too much user CPU.');
+    }
+
+    /** @param array<int|string, mixed>|false $usage */
+    private function userCpuSeconds(array|false $usage): float
+    {
+        if ($usage === false
+            || !isset($usage['ru_utime.tv_sec'], $usage['ru_utime.tv_usec'])
+            || !is_int($usage['ru_utime.tv_sec'])
+            || !is_int($usage['ru_utime.tv_usec'])
+        ) {
+            self::fail('getrusage() returned incomplete data.');
+        }
+
+        return $usage['ru_utime.tv_sec'] + $usage['ru_utime.tv_usec'] / 1_000_000;
     }
 }
