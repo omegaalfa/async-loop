@@ -12,9 +12,8 @@ These budgets are not backpressure. `defer()`, task creation, timers, and driver
 
 ## Reproduction
 
-The fairness measurements below were produced with an optional local benchmark
-script that is not part of the tracked package sources. If available, it can be
-run as `php benchmarks/scheduler_fairness.php [rounds] [callbacks-per-round] [streams-per-round]`.
+The fairness benchmark is versioned as `benchmarks/scheduler_fairness.php`. Run
+it as `php benchmarks/scheduler_fairness.php [rounds] [callbacks-per-round] [streams-per-round]`.
 The script registers readers, queues a callback backlog, makes every stream
 ready, and measures timer and I/O callback latency from the loaded run.
 

@@ -58,6 +58,7 @@ until it finishes or reaches a suspension point.
 - [API reference](#api-reference)
 - [Tests and benchmarks](#tests-and-benchmarks)
 - [Further documentation](#further-documentation)
+- [Changelog](CHANGELOG.md)
 - [License](#license)
 
 ## Installation
@@ -117,16 +118,16 @@ use function Omegaalfa\Loop\awaitAll;
 use function Omegaalfa\Loop\delay;
 $first = async(static function (): string {
     delay(0.05);
-    return 'primeira';
+    return 'first';
 });
 $second = async(static function (): string {
     delay(0.02);
-    return 'segunda';
+    return 'second';
 });
 echo implode(', ', awaitAll($first, $second)), PHP_EOL;
 ```
 
-Output: `primeira, segunda`. Results follow the argument order, even
+Output: `first, second`. Results follow the argument order, even
 if the second task finishes before the first.
 
 `run()` creates a main task and waits for its result. When that task
@@ -215,7 +216,7 @@ Use `await()` inside a task when you need another task's result:
 ```php
 $child = async(static function (): string {
     delay(0.02);
-    return 'resposta da tarefa filha';
+    return 'child task response';
 });
 
 $parent = async(static function () use ($child): string {
@@ -280,6 +281,7 @@ run another task during that interval.
 
 ```php
 use function Omegaalfa\Loop\delay;
+use function Omegaalfa\Loop\async;
 
 $task = async(static function (): void {
     echo "antes\n";
@@ -299,10 +301,13 @@ execution flow without waiting for a time interval:
 
 ```php
 use function Omegaalfa\Loop\pause;
+use function Omegaalfa\Loop\async;
 
-$task = async(static function (): void {
-    for ($i = 0; $i < 100; $i++) {
-        processarUmItem($i);
+$items = range(1, 100);
+
+$task = async(static function () use ($items): void {
+    foreach ($items as $item) {
+        echo "processing {$item}\n";
         pause(); // lets other tasks make progress
     }
 });
@@ -320,7 +325,7 @@ use Omegaalfa\Loop\Loop;
 
 $loop = Loop::get();
 $loop->after(1.0, static function (): void {
-    echo "um segundo passou\n";
+    echo "one second elapsed\n";
 });
 $loop->run();
 ```
@@ -330,10 +335,13 @@ call `delay()`, `pause()`, or `await()` directly. If you need an operation
 that can suspend, create a Task:
 
 ```php
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\delay;
+
 $loop->after(1.0, static function (): void {
     async(static function (): void {
         delay(0.1);
-        fazerTrabalho();
+        echo "work completed\n";
     });
 });
 $loop->run();
@@ -373,7 +381,7 @@ use function Omegaalfa\Loop\awaitAll;
 
 $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
 if ($pair === false) {
-    throw new RuntimeException('Não foi possível criar o par de sockets.');
+        throw new RuntimeException('Unable to create the socket pair.');
 }
 [$reader, $writer] = $pair;
 stream_set_blocking($reader, false);
@@ -390,7 +398,7 @@ $readTask = async(static function () use ($reader): string {
 
 $writeTask = async(static function () use ($writer): int {
     Loop::get()->waitWritable($writer);
-    $written = fwrite($writer, 'mensagem');
+    $written = fwrite($writer, 'message');
     if ($written === false) {
         throw new RuntimeException('Falha na escrita.');
     }
@@ -452,19 +460,24 @@ timer or I/O registration; late events do not resume the Fiber again.
 `Semaphore` limits active operations. When no permit is available, the Task suspends in
 a FIFO queue without blocking the process:
 
-`buscarComClienteAssincrono()` below represents a function in your application:
+`fetchAsync()` below represents a function in your application:
 it must wait cooperatively for the network result before returning.
 
 ```php
 use Omegaalfa\Loop\Semaphore;
+use function Omegaalfa\Loop\async;
+use function Omegaalfa\Loop\awaitAll;
+use function Omegaalfa\Loop\delay;
 
 $connections = new Semaphore(20); // up to 20 operations inside the callback
+$urls = ['https://example.test/a', 'https://example.test/b'];
 $tasks = [];
 
 foreach ($urls as $url) {
     $tasks[] = async(static function () use ($connections, $url): string {
         return $connections->withPermit(static function () use ($url): string {
-            return buscarComClienteAssincrono($url);
+            delay(0.01); // replace with a cooperative client operation
+            return $url;
         });
     });
 }
@@ -505,9 +518,11 @@ use Omegaalfa\Loop\ChannelClosedException;
 use function Omegaalfa\Loop\async;
 use function Omegaalfa\Loop\awaitAll;
 
+$items = range(1, 20);
+
 $channel = new BoundedChannel(100);
 
-$producer = async(static function () use ($channel): void {
+$producer = async(static function () use ($channel, $items): void {
     foreach ($items as $item) {
         $channel->send($item); // suspends if all 100 slots are occupied
     }
@@ -519,7 +534,8 @@ for ($worker = 0; $worker < 8; $worker++) {
     $workers[] = async(static function () use ($channel): void {
         try {
             while (true) {
-                process($channel->receive());
+                $item = $channel->receive();
+                echo "processed {$item}\n";
             }
         } catch (ChannelClosedException) {
             // The producer closed the channel and all values have been processed.
@@ -549,7 +565,7 @@ state becomes `failed`. Calling `await()` throws the original exception:
 
 ```php
 $task = async(static function (): never {
-    throw new DomainException('Não foi possível processar o item.');
+    throw new DomainException('Unable to process the item.');
 });
 
 try {
@@ -586,12 +602,12 @@ $task = async(static function (): void {
     try {
         while (true) {
             // Replace with the next short step of your work.
-            echo "processando...\n";
+            echo "processing...\n";
             delay(1.0);
         }
     } finally {
         // Release resources opened by this task here.
-        echo "limpeza executada\n";
+        echo "cleanup executed\n";
     }
 });
 
@@ -603,7 +619,7 @@ $canceller = async(static function () use ($task): void {
 try {
     await($task);
 } catch (TaskCancelled) {
-    echo "tarefa cancelada\n";
+    echo "task cancelled\n";
 }
 await($canceller);
 ```
@@ -912,6 +928,19 @@ $pollTimeNs = $loop->getStats()['poll_time_ns'];
 | `isClosed(): bool` | reports whether the channel has been closed |
 | `capacity: int` | configured capacity, read-only |
 
+### `IoDriver` and exceptions
+
+`IoDriver` is the public driver contract used by `Loop::get()`. Custom drivers
+must implement `registerRead()`, `registerWrite()`, `removeRead()`,
+`removeWrite()`, `wait()`, and `clear()`. The Loop owns task resumption and
+generation checks; a driver must not resume Fibers or close caller-owned
+streams.
+
+The public failure types are `TaskCancelled`, `IoTimeoutException`,
+`StreamClosedException`, `StreamSelectException`, `SemaphoreClosedException`,
+and `ChannelClosedException`. Catch the narrowest expected exception around
+the operation that can throw it.
+
 ## Tests and benchmarks
 
 Run the regression suite with:
@@ -948,7 +977,7 @@ php benchmarks/poll_driver.php
 ```
 
 It measures scenarios with 500, 1,000, and 2,000 keep-alive connections and reports
-median latency, p95, and operations per second. Measurements depend on PHP, the operating
+median latency, p95, p99, and operations per second. Measurements depend on PHP, the operating
 system, hardware, and load; do not treat numbers from another machine as
 a performance guarantee. See [`benchmarks/README.md`](benchmarks/README.md)
 for the scenario limitations.
@@ -966,6 +995,7 @@ for the scenario limitations.
 - [Visual identity and assets](docs/BRAND.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 

@@ -52,9 +52,8 @@ Tasks from continuing to use the Loop after cleanup.
 
 ## Benchmarks
 
-The extended semaphore benchmark is optional and requires local benchmark
-scripts that are not part of the tracked package sources. When those scripts
-are available, compare a burst of 1,000 1 ms asynchronous operations without a
+The extended semaphore benchmark is versioned under `benchmarks/`. Compare a
+burst of 1,000 1 ms asynchronous operations without a
 limit and with limits of 10, 50, and 100:
 
 ```sh

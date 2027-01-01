@@ -160,7 +160,7 @@ function closeFixture(array $fixture): void
 
 /**
  * @param class-string<IoDriver> $driverClass
- * @return array{ops_per_second: float, median_us: float, p95_us: float, operations: int}
+ * @return array{ops_per_second: float, median_us: float, p95_us: float, p99_us: float, operations: int}
  */
 function runOnce(array $fixture, string $driverClass, string $scenario, int $cycles): array
 {
@@ -226,6 +226,7 @@ function runOnce(array $fixture, string $driverClass, string $scenario, int $cyc
             'ops_per_second' => $operations / ($elapsedNs / 1e9),
             'median_us' => percentile($latencies, .50),
             'p95_us' => percentile($latencies, .95),
+            'p99_us' => percentile($latencies, .99),
             'operations' => $operations,
         ];
     } finally {
@@ -268,7 +269,7 @@ function churnWrites(IoDriver $driver, array $accepted, array $selected): int
 }
 
 /**
- * @param list<array{ops_per_second: float, median_us: float, p95_us: float, operations: int}> $samples
+ * @param list<array{ops_per_second: float, median_us: float, p95_us: float, p99_us: float, operations: int}> $samples
  */
 function summarize(array $samples): array
 {
@@ -288,6 +289,7 @@ function summarize(array $samples): array
         'ops_per_second' => $stat('ops_per_second'),
         'latency_median_us' => $stat('median_us'),
         'latency_p95_us' => $stat('p95_us'),
+        'latency_p99_us' => $stat('p99_us'),
     ];
 }
 

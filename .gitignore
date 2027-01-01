@@ -10,6 +10,7 @@
 # Composer dependencies
 /vendor/
 /vendor-benchmark/
+/async-server/
 
 # Composer files
 /composer.lock

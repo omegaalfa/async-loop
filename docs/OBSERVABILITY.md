@@ -69,9 +69,8 @@ waits. It is disabled by default to avoid extra `hrtime(true)` calls.
 
 ## Benchmarking overhead
 
-The extended benchmark harness used for the measurements below is optional and
-is not part of the tracked package sources. If you have the local benchmark
-scripts available, use ten rounds with Xdebug disabled:
+The benchmark harness is versioned under `benchmarks/`. Use ten rounds with
+Xdebug disabled when measuring observability overhead:
 
 ```sh
 php benchmarks/run.php \
