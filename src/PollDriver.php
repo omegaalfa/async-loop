@@ -6,6 +6,7 @@ namespace Omegaalfa\Loop;
 
 use Io\Poll\Context;
 use Io\Poll\Event;
+use Io\Poll\FailedPollWaitException;
 use Io\Poll\PollException;
 use Io\Poll\Watcher;
 use StreamPollHandle;
@@ -136,6 +137,14 @@ final class PollDriver implements IoDriver
                 $this->durationFor($timeoutNs),
             );
         } catch (PollException $error) {
+            if (
+                $error instanceof FailedPollWaitException
+                && $error->getCode() === FailedPollWaitException::ERROR_INTERRUPTED
+            ) {
+                // Let the scheduler run signal work and recompute the wait from existing deadlines.
+                return [];
+            }
+
             throw new StreamSelectException('Io\\Poll wait failed: ' . $error->getMessage(), 0, $error);
         }
 
