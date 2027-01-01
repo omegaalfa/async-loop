@@ -1,3 +1,6 @@
+# Keep source files stable across local platforms and CI.
+* text=auto eol=lf
+
 # Development-only files remain in Git but are omitted from release archives.
 /.github export-ignore
 /.gitignore export-ignore
